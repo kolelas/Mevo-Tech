@@ -105,3 +105,24 @@ Recorded in `/docs/learning/REFERENCE_CHECK_LOG.md`:
   - `npm run lint` (`tsc --noEmit`): **Passed — `0` errors**.
   - `npm run build` (`vite build`): **Succeeded**.
 - **Replacement GitHub Actions CI Run:** **Pending push** from connected GitHub repository (cannot execute `git push` or retrieve a live Actions run URL from inside this container without `.git`). **Batch 2 remains blocked until pushed CI passes.**
+
+---
+
+## Batch 1 — Documentation Governance & Deep Security Remediation (Completed Locally `2026-12-26`)
+
+- **Governance Audit & Reference Currency Verification:**
+  - Verified live accessibility & currency (`2026-12-26`) for Express.js 4.x (`https://expressjs.com/en/4x/api.html`, noting Dec 31, 2027 EOL), Helmet.js (`https://helmetjs.github.io/`), Firebase Firestore Rules (`https://firebase.google.com/docs/firestore/security/get-started`), PCI DSS v4.0.1 (`https://www.pcisecuritystandards.org/`), OWASP Session Management Cheat Sheet, and OWASP Secrets Management Cheat Sheet.
+  - Updated `docs/learning/REFERENCE_LIBRARY.md`, `docs/learning/REFERENCE_CHECK_LOG.md`, `docs/architecture/SECURITY_MODEL.md`, `docs/operations/PRODUCTION_READINESS.md`, and `docs/implementation/BATCH_STATUS.md`.
+- **Deep Code Hardening Completed (`src/server/validation.ts`, `src/server/db.ts`, `src/server/api.ts`, `src/server/security.ts`):**
+  - Expanded Zod runtime schemas across all cart, checkout/reserve, abandoned-cart, coupon, personalization, customer email/profile/favourites/delete, and admin operational routes.
+  - Hardened `db.reserveStock()` and `/api/checkout/reserve` against negative/zero/float/oversized quantities (closing negative-quantity `reservedQuantity` manipulation).
+  - Hardened customer verification OTPs: CSPRNG `crypto.randomInt(100000, 1000000)`, internal-only storage (never emitted on `CustomerAccount`), constant-time compare (`timingSafeCompareSecret`), 5-attempt lockout, and suppression of `verificationCode` in HTTP JSON outside explicit dev/test.
+  - Added unauthenticated registered-email cart spoofing guards on `/api/cart/sync`, `/api/cart/abandon`, and `db.syncCartSession`.
+  - Centralized server `500` responses into `sendInternalError()` to redact raw exception messages outside explicit `development`/`test`.
+- **New Regression Suite:** Created `src/server/securityRemediation.test.ts` (5 test cases) and registered it in `package.json` `"test"`.
+- **Final Container Verification (`2026-12-26`, Node `v22.24.0`):**
+  - `npm test`: **`94/94` passed (`0` failures, `0` skipped)**.
+  - `npm run lint` (`tsc --noEmit`): **Passed (`0` errors)**.
+  - `npm run build` (`vite build`): **Succeeded**.
+- **Stop Gate:** Batch 1 is complete in local workspace; **do NOT proceed to Batch 2** until changes are committed/pushed to `https://github.com/kolelas/Mevo-Tech`, CI passes cleanly, and user approves Batch 2 persistence/dropshipping architecture migration.
+

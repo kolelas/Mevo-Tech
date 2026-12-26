@@ -91,7 +91,21 @@ class Database {
   private priceAlerts: Map<string, PriceAlert> = new Map();
   private abandonedCarts: Map<string, AbandonedCart> = new Map();
 
-  private customers: Map<string, { account: CustomerAccount; passwordHash: string; verificationCode?: string; verificationExpires?: string }> = new Map();
+  private customers: Map<
+    string,
+    {
+      account: CustomerAccount;
+      passwordHash: string;
+      verificationCode?: string;
+      verificationExpires?: string;
+      verificationAttempts?: number;
+    }
+  > = new Map();
+
+  private sanitizeCustomer(account: CustomerAccount): CustomerAccount {
+    const { emailVerificationCode: _hidden, ...safe } = account;
+    return safe;
+  }
   private staff: Map<string, { account: StaffMember; passwordHash: string | null }> = new Map();
   private supportTickets: Map<string, SupportTicket> = new Map();
   private claimedAdminAuth: { email: string; name: string; passwordHash: string } | null = null;
@@ -1050,8 +1064,19 @@ class Database {
     sessionId: string;
     orderReference?: string;
   }): { success: boolean; reservationIds: string[]; error?: string } {
-    // 1. Verify availability for all items first (all-or-nothing atomicity)
+    if (!Array.isArray(params.items) || params.items.length === 0) {
+      return { success: false, reservationIds: [], error: 'At least one reservation item is required.' };
+    }
+
+    // 1. Verify quantity invariants and stock availability for all items first (all-or-nothing atomicity)
     for (const item of params.items) {
+      if (!item || typeof item.productId !== 'string' || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 100) {
+        return {
+          success: false,
+          reservationIds: [],
+          error: 'Reservation quantity must be a positive integer between 1 and 100.',
+        };
+      }
       const product = this.products.get(item.productId);
       if (!product || !product.isActive) {
         return { success: false, reservationIds: [], error: `Product not available: ${item.productId}` };
@@ -1586,9 +1611,9 @@ class Database {
       }
     }
 
-    const id = `cust_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    // Generate a 6-digit verification code
-    const verificationCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const id = `cust_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    // Generate a cryptographically random 6-digit verification code (kept internal on record)
+    const verificationCode = crypto.randomInt(100000, 1000000).toString();
 
     const newCustomer: CustomerAccount = {
       id,
@@ -1599,7 +1624,6 @@ class Database {
       authProvider: 'local',
       status: 'active',
       emailVerified: false,
-      emailVerificationCode: verificationCode,
       lastLoginAt: new Date().toISOString(),
       favourites: [],
       defaultAddress: params.address,
@@ -1613,6 +1637,7 @@ class Database {
       passwordHash,
       verificationCode,
       verificationExpires: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      verificationAttempts: 0,
     });
 
     this.recordAuditLog({
@@ -1628,7 +1653,7 @@ class Database {
       success: true,
       requiresEmailVerification: true,
       verificationCode,
-      customer: newCustomer,
+      customer: this.sanitizeCustomer(newCustomer),
       message: 'Account registered. Please enter the 6-digit confirmation code to confirm your email and proceed.',
     };
   }
@@ -1642,22 +1667,42 @@ class Database {
 
     for (const record of this.customers.values()) {
       if (record.account.email.toLowerCase() === cleanEmail) {
-        // Enforce strict code match
-        const isValidCode = Boolean(record.verificationCode && record.verificationCode === cleanCode);
+        if (record.account.status === 'blocked') {
+          return { success: false, error: 'This customer account has been suspended by administration.' };
+        }
 
-        // Check expiration if set
+        const attempts = record.verificationAttempts || 0;
+        if (attempts >= 5) {
+          record.verificationCode = undefined;
+          return {
+            success: false,
+            error: 'Too many invalid confirmation code attempts. Please request a new confirmation code.',
+          };
+        }
+
         const isExpired = Boolean(
           record.verificationExpires && Date.now() > new Date(record.verificationExpires).getTime()
         );
+        const isValidCode = Boolean(
+          record.verificationCode &&
+            /^\d{6}$/.test(cleanCode) &&
+            timingSafeCompareSecret(cleanCode, record.verificationCode)
+        );
 
         if (!isValidCode || isExpired) {
+          if (!isExpired && record.verificationCode) {
+            record.verificationAttempts = attempts + 1;
+            if (record.verificationAttempts >= 5) {
+              record.verificationCode = undefined;
+            }
+          }
           this.recordAuditLog({
             actor: cleanEmail,
             role: 'customer',
             action: 'EMAIL_VERIFICATION_FAILED',
             targetType: 'CUSTOMER',
             targetId: record.account.id,
-            details: `Failed email verification attempt for ${cleanEmail}: Invalid 6-digit code.`,
+            details: `Failed email verification attempt for ${cleanEmail}: Invalid or expired 6-digit code.`,
           });
           return {
             success: false,
@@ -1670,6 +1715,7 @@ class Database {
         record.account.emailVerified = true;
         record.account.emailVerificationCode = undefined;
         record.verificationCode = undefined;
+        record.verificationAttempts = 0;
         record.account.lastLoginAt = new Date().toISOString();
 
         const token = signCustomerToken(record.account.id, record.account.email);
@@ -1685,7 +1731,7 @@ class Database {
 
         return {
           success: true,
-          customer: record.account,
+          customer: this.sanitizeCustomer(record.account),
           token,
         };
       }
@@ -1698,10 +1744,14 @@ class Database {
     const cleanEmail = email.trim().toLowerCase();
     for (const record of this.customers.values()) {
       if (record.account.email.toLowerCase() === cleanEmail) {
-        const newCode = Math.floor(100000 + Math.random() * 900000).toString();
+        if (record.account.status === 'blocked') {
+          return { success: false, message: '', error: 'This customer account has been suspended by administration.' };
+        }
+        const newCode = crypto.randomInt(100000, 1000000).toString();
         record.verificationCode = newCode;
-        record.account.emailVerificationCode = newCode;
+        record.account.emailVerificationCode = undefined;
         record.verificationExpires = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+        record.verificationAttempts = 0;
 
         this.recordAuditLog({
           actor: cleanEmail,
@@ -1769,7 +1819,7 @@ class Database {
             details: `Customer ${record.account.name} successfully authenticated via email/password`,
           });
 
-          return { success: true, customer: record.account, token };
+          return { success: true, customer: this.sanitizeCustomer(record.account), token };
         }
 
         this.recordAuditLog({
@@ -1847,7 +1897,7 @@ class Database {
           details: `Customer ${record.account.name} authenticated via ${params.provider.toUpperCase()} single-sign-on`,
         });
 
-        return { success: true, customer: record.account, token };
+        return { success: true, customer: this.sanitizeCustomer(record.account), token };
       }
     }
 
@@ -1884,7 +1934,7 @@ class Database {
       details: `Customer registered and authenticated via ${params.provider.toUpperCase()} single-sign-on`,
     });
 
-    return { success: true, customer: newCustomer, token };
+    return { success: true, customer: this.sanitizeCustomer(newCustomer), token };
   }
 
   // ---- POPIA Compliance Data Operations ----
@@ -1918,7 +1968,7 @@ class Database {
     return {
       success: true,
       data: {
-        account: record.account,
+        account: this.sanitizeCustomer(record.account),
         orders: customerOrders,
         reviewsWritten: customerReviews,
         exportedAt: new Date().toISOString(),
@@ -1970,14 +2020,15 @@ class Database {
   }
 
   getCustomerById(id: string): CustomerAccount | undefined {
-    return this.customers.get(id)?.account;
+    const acc = this.customers.get(id)?.account;
+    return acc ? this.sanitizeCustomer(acc) : undefined;
   }
 
   getCustomerByEmail(email: string): CustomerAccount | undefined {
     const clean = email.trim().toLowerCase();
     for (const record of this.customers.values()) {
       if (record.account.email.toLowerCase() === clean) {
-        return record.account;
+        return this.sanitizeCustomer(record.account);
       }
     }
     return undefined;
@@ -2004,7 +2055,7 @@ class Database {
     };
 
     record.account = updatedAccount;
-    return { success: true, customer: updatedAccount };
+    return { success: true, customer: this.sanitizeCustomer(updatedAccount) };
   }
 
 
@@ -2434,6 +2485,9 @@ class Database {
     });
 
     const customerRecord = params.customerId ? this.customers.get(params.customerId)?.account : undefined;
+    if (params.customerId && existingCart?.customerId && params.customerId !== existingCart.customerId) {
+      throw new Error('Cart session belongs to another customer account.');
+    }
     const customerId = customerRecord?.id || existingCart?.customerId;
     if (customerId) {
       this.sessionCustomerLinks.set(sessionId, customerId);

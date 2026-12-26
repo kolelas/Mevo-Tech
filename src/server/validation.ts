@@ -103,6 +103,203 @@ export const adminReconcileSchema = z.object({
   manualRefundConfirmed: z.boolean().optional(),
 });
 
+export const cartItemQtySchema = z.object({
+  productId: z.string().trim().min(1, 'productId is required').max(120),
+  variantId: z.string().trim().min(1).max(120).optional(),
+  quantity: z.number().int().min(1).max(100),
+});
+
+export const cartValidateSchema = z.object({
+  items: z.array(cartItemQtySchema).max(50),
+  discountCode: z.string().trim().max(60).optional().nullable(),
+  shippingMethodId: z.string().trim().max(80).optional(),
+});
+
+export const reserveStockSchema = z.object({
+  items: z.array(cartItemQtySchema).min(1, 'At least one item is required').max(50),
+  sessionId: z.string().trim().min(1, 'sessionId is required').max(180),
+});
+
+export const cartSyncSchema = z.object({
+  sessionId: z.string().trim().max(180).optional(),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().trim().min(1).max(120),
+        variantId: z.string().trim().min(1).max(120).optional(),
+        quantity: z.number().int().min(1).max(100),
+      })
+    )
+    .max(50),
+  discountCode: z.string().trim().max(60).optional().nullable(),
+  customerEmail: z.string().trim().email().max(180).optional().or(z.literal('')),
+  customerName: z.string().trim().max(120).optional(),
+  customerPhone: z.string().trim().max(40).optional(),
+  customerId: z.string().trim().max(120).optional(),
+});
+
+export const cartAbandonSchema = z.object({
+  sessionId: z.string().trim().max(180).optional(),
+  customerId: z.string().trim().max(120).optional(),
+  customerEmail: z.string().trim().email().max(180).optional().or(z.literal('')),
+  reason: z.string().trim().max(300).optional(),
+});
+
+export const cartReminderSchema = z.object({
+  sessionId: z.string().trim().max(180).optional(),
+  overrideEmail: z.string().trim().email('Valid overrideEmail is required').max(180).optional(),
+});
+
+export const couponValidateSchema = z.object({
+  code: z.string().trim().min(1, 'Code required').max(60),
+});
+
+export const personalizationTrackSchema = z.object({
+  type: z.enum([
+    'product_view',
+    'category_view',
+    'search',
+    'cart_add',
+    'wishlist_toggle',
+    'coupon_apply',
+    'ad_impression',
+    'ad_click',
+  ]),
+  productId: z.string().trim().max(120).optional(),
+  category: z.string().trim().max(120).optional(),
+  brand: z.string().trim().max(120).optional(),
+  searchQuery: z.string().trim().max(200).optional(),
+  couponCode: z.string().trim().max(60).optional(),
+  adOfferId: z.string().trim().max(120).optional(),
+  sessionId: z.string().trim().max(180).optional(),
+});
+
+export const verifyEmailSchema = z.object({
+  email: z.string().trim().email('Valid email address is required').max(180),
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Confirmation code must be a 6-digit number'),
+});
+
+export const resendCodeSchema = z.object({
+  email: z.string().trim().email('Valid email address is required').max(180),
+});
+
+export const customerDeleteAccountSchema = z.object({
+  customerId: z.string().trim().max(120).optional(),
+  confirmation: z.literal('PERMANENTLY_DELETE'),
+});
+
+export const customerProfileUpdateSchema = z.object({
+  customerId: z.string().trim().max(120).optional(),
+  updates: z.record(z.string(), z.unknown()),
+});
+
+export const customerFavouriteToggleSchema = z.object({
+  customerId: z.string().trim().max(120).optional(),
+  productId: z.string().trim().min(1, 'productId is required').max(120),
+});
+
+export const adminBootstrapSchema = z.object({
+  email: z.string().trim().email('Valid administrator email is required').max(180),
+  name: z.string().trim().min(2).max(120).optional(),
+  password: z.string().min(8, 'Administrator password must be at least 8 characters long').max(200),
+});
+
+export const adminLoginSchema = z.object({
+  email: z.string().trim().email().max(180).optional().or(z.literal('')),
+  password: z.string().min(1, 'Password or passcode is required').max(200),
+});
+
+export const adminUpdateOrderSchema = z.object({
+  nextStatus: z
+    .enum([
+      'PENDING_PAYMENT',
+      'PAYMENT_FAILED',
+      'PAYMENT_CANCELLED',
+      'PAYMENT_EXPIRED',
+      'FULFILMENT_ON_HOLD',
+      'PAID',
+      'PROCESSING',
+      'SHIPPED',
+      'DELIVERED',
+      'REFUND_PENDING',
+      'REFUNDED',
+    ])
+    .optional(),
+  note: z.string().trim().max(500).optional(),
+  courierName: z.string().trim().max(120).optional(),
+  trackingNumber: z.string().trim().max(120).optional(),
+  trackingUrl: z.string().trim().max(500).optional(),
+});
+
+export const adminInventoryAdjustSchema = z.object({
+  variantId: z.string().trim().max(120).optional(),
+  quantityChange: z.number().int().refine((n) => n !== 0, 'Quantity adjustment must be non-zero'),
+  type: z.enum(['RECEIPT', 'ADJUSTMENT', 'DAMAGE', 'RETURN']).default('ADJUSTMENT'),
+  reason: z.string().trim().min(1).max(400).optional(),
+});
+
+export const adminCustomerStatusSchema = z.object({
+  status: z.enum(['active', 'restricted', 'blocked']),
+  reason: z.string().trim().max(400).optional(),
+});
+
+export const adminCreateTicketSchema = z.object({
+  customerName: z.string().trim().min(2).max(120),
+  customerEmail: z.string().trim().email().max(180),
+  subject: z.string().trim().min(2).max(180),
+  message: z.string().trim().min(2).max(4000),
+  category: z.enum(['general', 'order_delivery', 'payment_billing', 'technical_pre_sales', 'warranty_rma']).optional(),
+  priority: z.enum(['low', 'medium', 'high', 'urgent']).optional(),
+  orderReference: z.string().trim().max(60).optional(),
+});
+
+export const adminUpdateTicketSchema = z.object({
+  status: z.enum(['open', 'in_progress', 'resolved', 'closed']).optional(),
+  priority: z.enum(['low', 'medium', 'high', 'urgent']).optional(),
+  assignedToId: z.string().trim().max(120).optional(),
+  replyMessage: z.string().trim().max(4000).optional(),
+});
+
+export const adminCouponSchema = z.object({
+  code: z.string().trim().min(3).max(40),
+  type: z.enum(['PERCENTAGE', 'FIXED_CENTS']),
+  value: z.number().positive(),
+  minOrderCents: z.number().min(0).default(0),
+  description: z.string().trim().max(250).default(''),
+  maxUses: z.number().int().positive().optional(),
+  isActive: z.boolean().optional(),
+});
+
+const staffRoleSchema = z.enum([
+  'owner',
+  'admin',
+  'fulfilment_manager',
+  'inventory_manager',
+  'customer_support',
+]);
+
+export const adminStaffCreateSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  email: z.string().trim().email().max(180),
+  role: staffRoleSchema.default('customer_support'),
+  department: z.string().trim().max(100).default('Operations'),
+  password: z.string().min(8, 'Initial staff password must be at least 8 characters').max(200),
+});
+
+export const adminStaffUpdateSchema = z.object({
+  role: staffRoleSchema.optional(),
+  status: z.enum(['active', 'suspended']).optional(),
+  department: z.string().trim().max(100).optional(),
+});
+
+export const adminChangePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Current password is required').max(200),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters').max(200),
+});
+
 export function formatZodError(error: z.ZodError): string {
   const first = error.issues[0];
   if (!first) return 'Invalid request payload.';

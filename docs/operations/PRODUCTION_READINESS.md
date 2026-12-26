@@ -1,39 +1,56 @@
 # MEVO TECH — Production Readiness Checklist
 
-**Last Evaluated:** `2026-12-26` (Post-Batch 1 CI & Server Environment Fix)  
-**Overall Verdict:** **NOT PRODUCTION READY** (Clean `npm ci`, Strict Server Environment Mode & Security Headers Locally Verified; Replacement CI Run Pending Push; Durable DB, Live Credentials, Supplier/Pricing Batches & Regulatory Sign-Offs Open)
+**Last Evaluated:** `2026-12-26` (Post-Batch 1 Governance & Deep Security Remediation)  
+**Overall Verdict:** **NOT PRODUCTION READY** (Security & Payment Code Hardened + Locally Verified `94/94`; GitHub Push, Durable DB, External Gateway/Supplier Credentials & Regulatory Sign-Offs Open)
 
 ---
 
-## Verification Legend
-- **Implemented:** Code present in repository.
-- **Locally Tested:** Verified in this container via `npm ci`, `npm test`, `npm run lint`, and `npm run build`.
-- **CI Verified:** Passed in remote GitHub Actions (`push`/`pull_request` to `main`).
-- **Externally Verified:** Verified against real live/sandbox third-party gateway endpoints.
-- **Awaiting Credentials:** Blocked pending merchant/supplier API credentials or onboarding.
+## 1. Implemented and Verified (Locally Tested)
+
+- **Clean Dependency Resolution & Tooling Build:** `esbuild` aligned to `^0.28.0` alongside `vite@8.3.5`, `npm ci --no-audit --no-fund` verified (`420 packages`, Node `v22.24.0`), `tsc --noEmit` (`0` errors), and `vite build` passes cleanly.
+- **Automated Regression & Unit Test Baseline:** `npm test` (`NODE_ENV=test`) passes **`94/94` tests (`0` failures)** covering pricing calculations, admin RBAC/metrics, simulation gating, security headers, server env selection, payment integrity, webhook idempotency/currency mismatch holds, stock reservation bounds, OTP protection/lockout, cart email spoofing guards, JWT secret enforcement, Zod validation, and production 500 error redaction.
+- **Fail-Closed Server Environment & Security Headers (`src/server/serverMode.ts`, `src/server/securityHeaders.ts`, `server.ts`):** Vite dev middleware loads **only** for explicit `NODE_ENV=development`; staging/preview/production/test/unknown/unset serve built `dist/index.html` cleanly or fail fast. Strict nonce-based CSP, `frame-ancestors 'none'`, `X-Frame-Options: DENY` default, exact HTTPS-only `PREVIEW_FRAME_ANCESTORS` allowlist ignoring `Origin`/`Referer`, and restricted `/auth/callback` `postMessage` origin.
+- **Authentication, Authorization & Session Security (`src/server/security.ts`, `src/server/api.ts`, `src/server/db.ts`):** Unsigned `x-customer-id` / `x-customer-email` header trust removed; strict bcrypt verification only; prod/staging fail closed if `JWT_SECRET`/`ADMIN_JWT_SECRET` is missing or `< 24` chars; admin JTI revocation + staff suspension checks; CSPRNG `crypto.randomInt` OTP generation + timing-safe compare + 5-attempt lockout + internal-only OTP storage + production JSON `verificationCode` suppression; cart spoofing guard blocking unauthenticated registered-email attachment.
+- **Simulation Gate & Input Bounds (`src/server/security.ts`, `src/server/validation.ts`, `src/server/db.ts`):** Simulation endpoints strictly require `NODE_ENV` = `development`/`test` **AND** `ALLOW_DEV_SIMULATION === 'true'`; Zod runtime validation enforced across storefront, cart, reserve, customer auth/profile, checkout, payments, and admin mutation routes; integer stock reservation bounds (`1..100`) enforced in both API and database layers; production 500s redact raw internal stack/message strings.
+- **Payment Integrity Code Safeguards (`src/server/payment/*`):** Dynamic per-call provider factories, raw-body capture (`req.rawBody`), timing-safe HMAC/MD5/SHA-512 checks, Payflex fail-closed webhook/refunds, Crypto production initiation block, idempotency ledger (`webhookIdempotency`), currency/amount mismatch `FULFILMENT_ON_HOLD`, and honest `FAILED` manual-review refunds.
 
 ---
 
-## Readiness Matrix
+## 2. Implemented but Not Independently Verified
 
-| Area | Status | Verification Tier | Evidence / Blockers |
-|---|---|---|---|
-| Dependencies & Reproducible Install | **Fixed (Local Verified)** | **Locally Tested** (CI pending push) | Previous CI run `51976856508` failed with `ERESOLVE` (`vite@8.4.6` vs `esbuild@^0.25.0`). Aligned `esbuild` to `^0.28.0`, generated `package-lock.json` (`vite@8.3.5`, `esbuild@0.28.2`, `tsx@4.23.15`, `typescript@7.0.2`), switched CI to `npm ci`. Clean `npm ci --no-audit --no-fund` passed on Node `v22.24.0` (`420 packages`). Non-fatal `@firebase/*` `EBADENGINE` warnings noted (require Node `>=24.12.0`). |
-| TypeScript, Build & Tests | **Pass (Batch 1 CI Fix)** | **Locally Tested** (CI pending push) | `npm test` **`89/89` passing**, `vite build` succeeded, `tsc --noEmit` 0 errors (`2026-12-26`). |
-| Server Environment Mode & Security Headers | **Hardened (Local Verified)** | **Implemented & Locally Tested** | Vite dev middleware runs **only** for explicit `NODE_ENV=development`. `production`, `staging`, `preview`, `test`, unknown, empty, and unset envs serve `dist/index.html` or fail fast if missing. Strict nonce-based CSP, `frame-ancestors 'none'`, `X-Frame-Options: DENY`, and HTTPS-only `PREVIEW_FRAME_ANCESTORS` preserved. |
-| Security Hardening (Code Level) | **Hardened (Batch 1 Final)** | **Implemented & Locally Tested** | Fail-closed simulation gate (`NODE_ENV` explicit `development`/`test` + `ALLOW_DEV_SIMULATION === 'true'`), unsigned header trust removed, JWT + IDOR checks, Zod validation, `firestore.rules` tightened. Open: durable session/rate-limit store, server-side OAuth ID token verification, HttpOnly cookies, Firestore custom claims. |
-| Payment Integrity (Code Level) | **Hardened** | **Implemented & Locally Tested** / **Awaiting Credentials** | Fail-closed signatures across all 5 adapters, dynamic adapter factory config, raw-body capture, timing-safe compares, PayFast remote ITN validator tested with mocked `VALID`/`INVALID` responses, idempotency ledger, currency/amount mismatch holds (`FULFILMENT_ON_HOLD`), honest manual-review refund gating. **Not Externally Verified:** Live/sandbox credentials required. |
-| GitHub Actions CI | **Workflow Updated (`npm ci`)** | **Replacement Run Pending Push** | Prior run `https://github.com/kolelas/Mevo-Tech/actions/runs/51976856508` failed on `ERESOLVE`. Fix applied locally and `.github/workflows/ci.yml` updated to `npm ci`. Live replacement run URL unavailable until pushed from connected GitHub repo. |
-| Persistent Database | **BLOCKER** | Not Implemented | Server (`src/server/db.ts`), admin sessions, and webhook idempotency ledger remain in volatile process memory. |
-| Git Traceability | **BLOCKER** | Unavailable in Container | `/app/applet` has no `.git` directory; starting/final commit SHAs and push must be performed from `https://github.com/kolelas/Mevo-Tech`. |
-| Dropshipping Architecture Alignment | **BLOCKER** | Not Started (Batch 2+) | Codebase still models domestic Sandton depot warehouse inventory (`onHandQuantity`, `reservedQuantity`, local courier copy). |
-| International Supplier Integrations | **BLOCKER** | **Awaiting Credentials** | Zero supplier APIs connected (CJdropshipping, BigBuy pending credentials & eligibility review). |
-| Hybrid Pricing & FX Engine | **BLOCKER** | Not Started | No live FX conversion, landed-cost calculator, margin-floor check, manual-override lock, or price history table. |
-| International Tax, Customs & Regulatory | **BLOCKER** | Not Started | Hardcoded 15% ZA VAT & single ZAR currency. ICASA, NRCS, SARS customs/RLA, and EU IOSS reviews remain open for qualified human sign-off. |
-| Privacy & POPIA Compliance | **INCOMPLETE** | Partial | Cross-border supplier PII transfer disclosures (POPIA Section 72), Information Officer registration, and ad-tracking consent flows need legal verification. |
-| Transactional Email | **BLOCKER** | **Awaiting Credentials** | No real email delivery provider connected. |
-| Monitoring, Backups & Recovery | **NOT STARTED** | Not Started | No structured logging/alerting, error tracking, backup strategy, or disaster-recovery runbook yet. |
-| Production Secrets & Config | **BLOCKER** | **Awaiting Credentials** | Production `JWT_SECRET`, `ADMIN_JWT_SECRET`, `ADMIN_PASSCODE`, payment keys, and supplier keys must be configured in Secret Manager (server fails loudly in prod/staging if JWT secrets are absent/weak). |
+- **GitHub Actions CI Replacement Run (`.github/workflows/ci.yml`):** Updated to `npm ci --no-audit --no-fund`; live GitHub Actions verification run is pending commit/push from the connected repository (prior failed run was `https://github.com/kolelas/Mevo-Tech/actions/runs/51976856508` before the `esbuild`/lockfile fix).
+- **PayFast Remote Server-to-Server ITN Validation (`src/server/payment/payfast.ts`):** Code implemented and verified locally with mocked `VALID` / `INVALID` `fetch` responses; unverified against live PayFast `/eng/query/validate`.
+- **Firebase Client SDK & Firestore Security Rules (`src/lib/firebase.ts`, `firestore.rules`):** Client connectivity probe implemented and rules tightened (`Rules v2`); independent verification against a deployed Firestore rules simulator / production Auth custom claims claim lifecycle remains open.
+
+---
+
+## 3. Incomplete
+
+- **Durable Persistence & Multi-Instance Stores (`src/server/db.ts`, `src/server/security.ts`, `src/server/payment/idempotency.ts`):** Application state, active/revoked admin JTIs, rate-limit counters, and webhook idempotency keys remain in volatile process memory (`firebase-admin` is installed in `package.json` but unused across routes).
+- **Server-Side OAuth / Firebase ID Token Verification (`src/server/api.ts`):** `/api/customer/social-login` is safely gated closed (`403`) in staging/production until cryptographic token verification is implemented.
+- **Session Cookie Hardening & Admin Rules Cleanup (`src/services/api.ts`, `firestore.rules`):** Customer JWT still uses `localStorage` instead of `HttpOnly; Secure; SameSite` cookies; `firestore.rules` still contains allowlisted admin emails alongside `request.auth.token.admin == true`.
+- **Remaining Admin Zod Parity (`src/server/api.ts`):** `/admin/products*`, `/admin/promotions/banners/:id`, `/admin/ad-offers`, and `/admin/settings` validate inputs inside `db.ts` rather than Zod route schemas.
+- **POPIA / Privacy Flows:** Section 72 cross-border transfer disclosures for supplier dropshipping and explicit tracking consent controls require completion and legal review.
+
+---
+
+## 4. Planned (Batch 2+)
+
+- **Batch 2 — Persistence Repository & Dropshipping Model Migration:** Replace Sandton depot warehouse inventory modeling (`onHandQuantity`, `reservedQuantity`) with international supplier-synced dropshipping availability (`SupplierProductLink`, `SupplierOrderFulfilment`) backed by durable persistence.
+- **Batch 3+ — International Supplier Adapters & Fulfilment:** Implement verified adapters for CJdropshipping / BigBuy (respecting electronics, computers & accessories scope and payment-before-fulfilment lock).
+- **Batch 4+ — Hybrid Pricing, FX & Landed-Cost Engine:** Automatic supplier cost + live FX rate + staleness guard + margin floor + admin manual override lock + price change audit trail.
+- **Batch 5+ — Multi-Country Tax, Customs & Monitoring:** Jurisdiction tax rules (non-ZA exports vs 15% ZA VAT), operational alerting, automated database backups, and recovery runbooks (plus Express 5 migration before Dec 31, 2027 4.x EOL).
+
+---
+
+## 5. Blocked by External Credentials, Onboarding or Provider Access
+
+- **Payment Gateways:** Live/sandbox credentials & merchant onboarding required for PayFast, Paystack, Ozow (Payments vs One API decision), Payflex (closed API spec gated by onboarding), and Crypto gateway selection + regulatory review.
+- **International Suppliers:** CJdropshipping API account/token (`https://developers.cjdropshipping.com/`) and BigBuy paid wholesale pack + South Africa delivery eligibility verification (`https://api.bigbuy.eu/rest/doc`).
+- **Transactional Email Provider:** Production SMTP / transactional email API credentials for receipts, password resets, and email verification delivery (currently OTP HTTP exposure is suppressed in production).
+- **Firebase Billing / IAM Upgrade Decision:** Project `hardy-handbook-tmn89` (`ai-studio-mevotechsouthafr-cab0a735-d175-4f64-8aa9-3145fb9a9021`) currently uses Starter Tier constraints where IAM-dependent server-side Admin SDK Firestore writes require billing confirmation or managed SQL alternative.
+- **Qualified Human Regulatory Sign-Off:** SARS Customs & Import VAT/Incoterms, ICASA Type Approval (RF electronics), NRCS LOA (mains-powered electronics), Consumer Protection Act, ECTA Sec 43, and POPIA Information Officer / Sec 72 sign-offs.
+- **GitHub Repository Push & CI Traceability:** `/app/applet` contains no `.git` directory; commits, starting/final SHA tracking, and live Actions run verification must be executed from `https://github.com/kolelas/Mevo-Tech` (`main`).
 
 ---
 
@@ -46,4 +63,4 @@
 5. At least one international supplier adapter connected, verified against live catalog/stock/shipping quote endpoints, and honoring payment-before-fulfilment gating.
 6. Hybrid pricing engine live with manual override protection, FX rate staleness guard, and landed-cost confidence labels.
 7. Qualified human sign-off completed for SARS customs/tax, ICASA/NRCS electronics eligibility, CPA/ECTA disclosures, and POPIA Section 72 compliance.
-8. Real transactional email provider verified for order receipts, tracking updates, and password/verification flows.
+8. Real transactional email provider verified for order receipts, tracking updates, and verification codes.

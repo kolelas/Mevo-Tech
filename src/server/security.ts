@@ -35,7 +35,7 @@ function isStrictSecretEnvironment(): boolean {
   return env === 'production' || env === 'staging';
 }
 
-function resolveSigningSecret(envName: 'JWT_SECRET' | 'ADMIN_JWT_SECRET'): string {
+export function resolveSigningSecret(envName: 'JWT_SECRET' | 'ADMIN_JWT_SECRET'): string {
   const configured = process.env[envName]?.trim();
   if (configured && configured.length >= 24) {
     return configured;

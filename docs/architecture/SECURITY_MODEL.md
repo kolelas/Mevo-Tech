@@ -40,8 +40,16 @@
   - Vite development middleware is dynamically imported and mounted **only** when `NODE_ENV` is explicitly `'development'`.
   - `production`, `staging`, `preview`, `test`, empty, unset, and all unknown environments strictly serve the built `dist/index.html` static application (or fail loudly with `[STARTUP] Production build missing` instead of falling back to Vite dev middleware).
   - `server.ts` exports `createApp()` and guards auto-start behind direct execution so test imports never launch a server or dev middleware.
-- **Zod Runtime Input Validation (`src/server/validation.ts`):**
-  - Enforced across auth, checkout, payment initiate, simulate webhook, order lookup, reviews, price alerts, newsletter, contact, and admin payment reconciliation routes.
+- **Zod Runtime Input Validation (`src/server/validation.ts`, `src/server/api.ts`):**
+  - Enforced across auth (register, login, verify-email, resend-code, social-login), cart (`/validate`, `/reserve`, `/sync`, `/abandon`, `/send-reminder`), coupons (`/validate`), personalization (`/track`), checkout (`create-order`), payments (`initiate`, `simulate-webhook`), order lookup, customer profile/favourites/deletion, reviews, price alerts, newsletter, contact, and admin routes (bootstrap, login, order updates, inventory adjust, customer status, tickets, coupons, reconcile, staff create/update, password change).
+- **OTP Protection & Brute-Force Lockout (`src/server/db.ts`, `src/server/api.ts`):**
+  - Customer verification codes generated with CSPRNG `crypto.randomInt(100000, 1000000)`, stored internally rather than on public/returned `CustomerAccount` objects, verified in constant time (`timingSafeCompareSecret`), and locked out after 5 consecutive failed attempts (requiring explicit resend).
+  - HTTP JSON `verificationCode` fields on `/api/customer/register` and `/api/customer/resend-code` are omitted whenever `isProductionMode()` is true (`production`, `staging`, unknown, unset).
+- **Stock Reservation Quantity Invariant & Cart Spoofing Guards (`src/server/db.ts`, `src/server/api.ts`):**
+  - `db.reserveStock()` and `POST /api/checkout/reserve` reject empty items, non-integers, negative/zero quantities, and quantities > 100, preventing negative-quantity `reservedQuantity` manipulation.
+  - `POST /api/cart/sync` and `POST /api/cart/abandon` block unauthenticated callers (`403`) from attaching a cart session to an existing registered customer email, and `db.syncCartSession` blocks conflicting `customerId` session hijacks.
+- **Sanitized Production 500 Responses (`src/server/api.ts`):**
+  - Internal `500` errors route through `sendInternalError()`, returning generic `'Internal server error.'` outside explicit `development`/`test` environments while logging server-side context.
 - **OAuth Callback Hardening (`server.ts`):**
   - `/auth/callback` `postMessage` targetOrigin restricted from `'*'` to `window.location.origin`, and inline `<style>`/`<script>` carry the per-request CSP nonce.
 - **Rate Limiting (`src/server/security.ts`):**
@@ -62,7 +70,7 @@
 | **Medium** | `firestore.rules` still includes allowlisted admin emails alongside `request.auth.token.admin == true` | `firestore.rules` lines 28–35 | Remove email allowlist once Firebase Auth custom claims are provisioned. |
 | **Medium** | Customer auth JWT is stored in browser `localStorage` (`mevo_customer_token_v1`) | `src/services/api.ts` | Evaluate HttpOnly `Secure` `SameSite=Lax/Strict` session cookies for production hardening. |
 | **Low** | `style-src` retains `'unsafe-inline'` for runtime React/Motion/Tailwind styles | `src/server/securityHeaders.ts` | Monitor and tighten if styling architecture migrates away from inline style attributes. |
-| **Low** | `src/server/api.ts` admin CRUD routes (`products`, `orders`, `staff`, `settings`) still rely on manual checks inside `db.ts` rather than Zod schemas | `src/server/api.ts` | Expand Zod coverage to admin mutation routes during Batch 2. |
+| **Low** | Remaining admin product/banner/ad/settings mutation handlers (`/admin/products*`, `/admin/promotions/banners/:id`, `/admin/ad-offers`, `/admin/settings`) rely on field validation inside `db.ts` rather than Zod schemas | `src/server/api.ts`, `src/server/db.ts` | Add Zod parity schemas on remaining admin catalog/settings mutation routes during Batch 2. |
 
 ---
 

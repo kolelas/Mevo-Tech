@@ -18,6 +18,7 @@ import {
   checkoutRateLimiter,
   emailFormRateLimiter,
   isDevSimulationEnabled,
+  isExplicitDevOrTestEnvironment,
   isProductionMode,
   revokeAdminToken,
   revokeOtherAdminSessions,
@@ -26,25 +27,57 @@ import {
   verifyCustomerToken,
 } from './security';
 import {
+  adminBootstrapSchema,
+  adminChangePasswordSchema,
+  adminCouponSchema,
+  adminCreateTicketSchema,
+  adminCustomerStatusSchema,
+  adminInventoryAdjustSchema,
+  adminLoginSchema,
   adminReconcileSchema,
+  adminStaffCreateSchema,
+  adminStaffUpdateSchema,
+  adminUpdateOrderSchema,
+  adminUpdateTicketSchema,
+  cartAbandonSchema,
+  cartReminderSchema,
+  cartSyncSchema,
+  cartValidateSchema,
   contactFormSchema,
+  couponValidateSchema,
   createOrderSchema,
   createPriceAlertSchema,
   createReviewSchema,
+  customerDeleteAccountSchema,
+  customerFavouriteToggleSchema,
   customerLoginSchema,
+  customerProfileUpdateSchema,
   customerRegisterSchema,
   formatZodError,
   initiatePaymentSchema,
   newsletterSubscribeSchema,
   orderLookupSchema,
+  personalizationTrackSchema,
+  resendCodeSchema,
+  reserveStockSchema,
   simulateWebhookSchema,
   socialLoginSchema,
+  verifyEmailSchema,
 } from './validation';
 import {
   isOrderAlreadyPaid,
   verifyCurrencyMatch,
   webhookIdempotency,
 } from './payment/idempotency';
+
+function sendInternalError(res: Response, context: string, error: unknown): Response {
+  const detail = error instanceof Error ? error.message : 'Unexpected server error';
+  console.error(`[API] ${context}: ${detail}`);
+  return res.status(500).json({
+    success: false,
+    error: isExplicitDevOrTestEnvironment() ? detail : 'Internal server error.',
+  });
+}
 
 export interface AdminRequest extends Request {
   admin?: AdminJwtPayload;
@@ -185,8 +218,8 @@ apiRouter.get('/products', (req: Request, res: Response) => {
     });
 
     res.json({ success: true, count: products.length, products });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /products', error);
   }
 });
 
@@ -197,8 +230,8 @@ apiRouter.get('/products/:slug', (req: Request, res: Response) => {
       return res.status(404).json({ success: false, error: 'Product not found' });
     }
     res.json({ success: true, product });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /products/:slug', error);
   }
 });
 
@@ -206,10 +239,11 @@ apiRouter.get('/products/:slug', (req: Request, res: Response) => {
 
 apiRouter.post('/cart/validate', (req: Request, res: Response) => {
   try {
-    const { items, discountCode, shippingMethodId } = req.body;
-    if (!Array.isArray(items)) {
-      return res.status(400).json({ success: false, error: 'Invalid items array' });
+    const parsed = cartValidateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const { items, discountCode, shippingMethodId } = parsed.data;
 
     const validatedItems = [];
     let hasStockIssue = false;
@@ -273,8 +307,8 @@ apiRouter.post('/cart/validate', (req: Request, res: Response) => {
       appliedDiscount: coupon && coupon.isActive ? coupon : null,
       shippingMethod: selectedShipping,
     });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /cart/validate', error);
   }
 });
 
@@ -282,6 +316,10 @@ apiRouter.post('/cart/validate', (req: Request, res: Response) => {
 
 apiRouter.post('/cart/sync', apiRateLimiter, (req: Request, res: Response) => {
   try {
+    const parsed = cartSyncSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+    }
     const ctx = getRequesterContext(req);
     const {
       sessionId: bodySessionId,
@@ -291,20 +329,17 @@ apiRouter.post('/cart/sync', apiRateLimiter, (req: Request, res: Response) => {
       customerName,
       customerPhone,
       customerId: requestedCustomerId,
-    } = req.body || {};
+    } = parsed.data;
 
-    const sessionId = (typeof bodySessionId === 'string' && bodySessionId.trim()) || ctx.sessionId;
+    const sessionId = (bodySessionId && bodySessionId.trim()) || ctx.sessionId;
     if (!sessionId) {
       return res.status(400).json({ success: false, error: 'sessionId is required to sync cart' });
-    }
-    if (!Array.isArray(items)) {
-      return res.status(400).json({ success: false, error: 'items must be an array' });
     }
 
     // Only bind customerId if requester owns that customer account
     let verifiedCustomerId: string | undefined;
     if (requestedCustomerId) {
-      if (!verifyCustomerOwnership(req, requestedCustomerId, customerEmail)) {
+      if (!verifyCustomerOwnership(req, requestedCustomerId, customerEmail || undefined)) {
         return res.status(403).json({
           success: false,
           error: 'Access denied: Cannot sync cart to another customer account.',
@@ -315,52 +350,80 @@ apiRouter.post('/cart/sync', apiRateLimiter, (req: Request, res: Response) => {
       verifiedCustomerId = ctx.authenticatedCustomerId;
     }
 
+    // Reject unauthenticated callers trying to attach a cart to a registered victim's email
+    let verifiedEmail: string | undefined = ctx.authenticatedEmail;
+    if (!verifiedEmail && customerEmail) {
+      const existingOwner = db.getCustomerByEmail(customerEmail);
+      if (existingOwner) {
+        return res.status(403).json({
+          success: false,
+          error: 'Authentication required to sync cart with a registered customer email.',
+        });
+      }
+      verifiedEmail = customerEmail;
+    }
+
     const result = db.syncCartSession({
       sessionId,
       items,
-      discountCode,
+      discountCode: discountCode || undefined,
       customerId: verifiedCustomerId,
-      customerEmail: customerEmail || ctx.authenticatedEmail,
+      customerEmail: verifiedEmail,
       customerName,
       customerPhone,
     });
 
     res.json(result);
-  } catch (error: any) {
-    res.status(400).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Invalid cart sync payload';
+    res.status(400).json({ success: false, error: msg });
   }
 });
 
 apiRouter.post('/cart/abandon', apiRateLimiter, (req: Request, res: Response) => {
   try {
+    const parsed = cartAbandonSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+    }
     const ctx = getRequesterContext(req);
-    const { sessionId: bodySessionId, customerId: requestedCustomerId, customerEmail, reason } = req.body || {};
-    const sessionId = (typeof bodySessionId === 'string' && bodySessionId.trim()) || ctx.sessionId;
+    const { sessionId: bodySessionId, customerId: requestedCustomerId, customerEmail, reason } = parsed.data;
+    const sessionId = (bodySessionId && bodySessionId.trim()) || ctx.sessionId;
 
-    if (requestedCustomerId && !verifyCustomerOwnership(req, requestedCustomerId, customerEmail)) {
+    if (requestedCustomerId && !verifyCustomerOwnership(req, requestedCustomerId, customerEmail || undefined)) {
       return res.status(403).json({
         success: false,
         error: 'Access denied: Cannot mark another customer cart abandoned.',
       });
     }
 
-    const verifiedCustomerId = requestedCustomerId || ctx.authenticatedCustomerId;
-    const targetEmail = customerEmail || ctx.authenticatedEmail;
+    let verifiedEmail: string | undefined = ctx.authenticatedEmail;
+    if (!verifiedEmail && customerEmail) {
+      const existingOwner = db.getCustomerByEmail(customerEmail);
+      if (existingOwner) {
+        return res.status(403).json({
+          success: false,
+          error: 'Authentication required to reference a registered customer email.',
+        });
+      }
+      verifiedEmail = customerEmail;
+    }
 
-    if (!sessionId && !verifiedCustomerId && !targetEmail) {
+    const verifiedCustomerId = requestedCustomerId || ctx.authenticatedCustomerId;
+    if (!sessionId && !verifiedCustomerId && !verifiedEmail) {
       return res.status(400).json({ success: false, error: 'sessionId or customer identity is required' });
     }
 
     const result = db.markCartAbandonedNow({
       sessionId,
       customerId: verifiedCustomerId,
-      customerEmail: targetEmail,
+      customerEmail: verifiedEmail,
       reason,
     });
 
     res.json({ success: true, captured: result.success, cart: result.cart });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /cart/abandon', error);
   }
 });
 
@@ -395,8 +458,8 @@ apiRouter.get('/cart/abandoned', apiRateLimiter, (req: Request, res: Response) =
     });
 
     res.json({ success: true, count: carts.length, carts });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /cart/abandoned', error);
   }
 });
 
@@ -410,15 +473,19 @@ apiRouter.get('/cart/recover/:token', apiRateLimiter, (req: Request, res: Respon
     }
 
     res.json({ success: true, ...result.data });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /cart/recover/:token', error);
   }
 });
 
 apiRouter.post('/cart/abandoned/:id/remind', emailFormRateLimiter, (req: Request, res: Response) => {
   try {
+    const parsed = cartReminderSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+    }
     const ctx = getRequesterContext(req);
-    const { overrideEmail } = req.body || {};
+    const { overrideEmail } = parsed.data;
 
     const result = db.sendRecoveryReminder({
       cartId: req.params.id,
@@ -438,8 +505,8 @@ apiRouter.post('/cart/abandoned/:id/remind', emailFormRateLimiter, (req: Request
       recoveryUrl: result.recoveryUrl,
       message: result.message,
     });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /cart/abandoned/:id/remind', error);
   }
 });
 
@@ -458,8 +525,8 @@ apiRouter.delete('/cart/abandoned/:id', apiRateLimiter, (req: Request, res: Resp
     }
 
     res.json({ success: true, message: 'Saved cart dismissed successfully.' });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'DELETE /cart/abandoned/:id', error);
   }
 });
 
@@ -467,10 +534,11 @@ apiRouter.delete('/cart/abandoned/:id', apiRateLimiter, (req: Request, res: Resp
 
 apiRouter.post('/checkout/reserve', checkoutRateLimiter, (req: Request, res: Response) => {
   try {
-    const { items, sessionId } = req.body;
-    if (!Array.isArray(items) || !sessionId) {
-      return res.status(400).json({ success: false, error: 'Invalid parameters' });
+    const parsed = reserveStockSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const { items, sessionId } = parsed.data;
 
     const reservation = db.reserveStock({ items, sessionId });
     if (!reservation.success) {
@@ -478,8 +546,8 @@ apiRouter.post('/checkout/reserve', checkoutRateLimiter, (req: Request, res: Res
     }
 
     res.json({ success: true, reservationIds: reservation.reservationIds });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /checkout/reserve', error);
   }
 });
 
@@ -651,8 +719,8 @@ apiRouter.post('/checkout/create-order', checkoutRateLimiter, (req: Request, res
     db.createOrder(order, sessionId);
 
     res.json({ success: true, order });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /checkout/create-order', error);
   }
 });
 
@@ -721,8 +789,8 @@ apiRouter.post('/payments/initiate', checkoutRateLimiter, async (req: Request, r
     }
 
     res.json(result);
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /payments/initiate', error);
   }
 });
 
@@ -902,8 +970,8 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
     }
 
     res.json({ success: true, message: 'Webhook processed successfully' });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /payments/:provider/webhook', error);
   }
 });
 
@@ -972,8 +1040,8 @@ apiRouter.post('/payments/simulate-webhook', async (req: Request, res: Response)
     }
 
     res.json({ success: true, simulated: true, order: db.getOrderByReference(orderReference) });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /payments/simulate-webhook', error);
   }
 });
 
@@ -1002,8 +1070,8 @@ apiRouter.get('/orders/:reference', (req: Request, res: Response) => {
     }
 
     res.json({ success: true, order });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /orders/:reference', error);
   }
 });
 
@@ -1021,8 +1089,8 @@ apiRouter.post('/orders/lookup', emailFormRateLimiter, (req: Request, res: Respo
     }
 
     res.json({ success: true, order });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /orders/lookup', error);
   }
 });
 
@@ -1033,15 +1101,18 @@ apiRouter.get('/store/settings', (_req: Request, res: Response) => {
     const settings = db.getSettings();
     const shippingMethods = db.getShippingMethods();
     res.json({ success: true, settings, shippingMethods });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /store/settings', error);
   }
 });
 
 apiRouter.post('/coupons/validate', (req: Request, res: Response) => {
   try {
-    const { code } = req.body;
-    if (!code) return res.status(400).json({ success: false, error: 'Code required' });
+    const parsed = couponValidateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+    }
+    const { code } = parsed.data;
 
     const coupon = db.getCoupon(code);
     if (!coupon || !coupon.isActive) {
@@ -1049,8 +1120,8 @@ apiRouter.post('/coupons/validate', (req: Request, res: Response) => {
     }
 
     res.json({ success: true, coupon });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /coupons/validate', error);
   }
 });
 
@@ -1058,8 +1129,8 @@ apiRouter.get('/coupons/active', (_req: Request, res: Response) => {
   try {
     const activeCoupons = db.getActiveCoupons();
     res.json({ success: true, coupons: activeCoupons });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /coupons/active', error);
   }
 });
 
@@ -1075,8 +1146,8 @@ apiRouter.get('/promotions/active', (_req: Request, res: Response) => {
   try {
     const banners = db.getActivePromotionalBanners();
     res.json({ success: true, banners });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /promotions/active', error);
   }
 });
 
@@ -1125,28 +1196,29 @@ function getVerifiedCustomerFromBearer(req: Request): {
 
 apiRouter.post('/personalization/track', apiRateLimiter, (req: Request, res: Response) => {
   try {
-    const { type, productId, category, brand, searchQuery, couponCode, adOfferId } = req.body || {};
-    if (!VALID_BEHAVIOR_TYPES.includes(type)) {
-      return res.status(400).json({ success: false, error: 'Invalid behavior telemetry event type.' });
+    const parsed = personalizationTrackSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const { type, productId, category, brand, searchQuery, couponCode, adOfferId } = parsed.data;
 
     const verified = getVerifiedCustomerFromBearer(req);
     const event = db.recordBehaviorEvent({
-      type,
+      type: type as CustomerBehaviorEventType,
       customerId: verified.customerId,
       customerEmail: verified.customerEmail,
       sessionId: verified.sessionId,
-      productId: typeof productId === 'string' ? productId : undefined,
-      category: typeof category === 'string' ? category : undefined,
-      brand: typeof brand === 'string' ? brand : undefined,
-      searchQuery: typeof searchQuery === 'string' ? searchQuery : undefined,
-      couponCode: typeof couponCode === 'string' ? couponCode : undefined,
-      adOfferId: typeof adOfferId === 'string' ? adOfferId : undefined,
+      productId,
+      category,
+      brand,
+      searchQuery,
+      couponCode,
+      adOfferId,
     });
 
     res.status(201).json({ success: true, eventId: event.id });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /personalization/track', error);
   }
 });
 
@@ -1166,8 +1238,8 @@ apiRouter.get('/personalization/experience', apiRateLimiter, (req: Request, res:
     });
 
     res.json({ success: true, experience });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /personalization/experience', error);
   }
 });
 
@@ -1188,45 +1260,58 @@ apiRouter.post('/customer/register', authRateLimiter, (req: Request, res: Respon
       return res.status(400).json(result);
     }
 
+    // Strip verificationCode from HTTP responses outside explicit dev/test environments
+    if (isProductionMode()) {
+      const { verificationCode: _otp, ...publicResult } = result;
+      return res.json(publicResult);
+    }
+
     res.json(result);
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /customer/register', error);
   }
 });
 
 apiRouter.post('/customer/verify-email', authRateLimiter, (req: Request, res: Response) => {
   try {
-    const { email, code } = req.body;
-    if (!email || !code) {
-      return res.status(400).json({ success: false, error: 'Email and 6-digit confirmation code are required' });
+    const parsed = verifyEmailSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const { email, code } = parsed.data;
 
-    const result = db.verifyCustomerEmail(String(email), String(code));
+    const result = db.verifyCustomerEmail(email, code);
     if (!result.success) {
       return res.status(400).json(result);
     }
 
     res.json(result);
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /customer/verify-email', error);
   }
 });
 
 apiRouter.post('/customer/resend-code', emailFormRateLimiter, (req: Request, res: Response) => {
   try {
-    const { email } = req.body;
-    if (!email) {
-      return res.status(400).json({ success: false, error: 'Email address is required' });
+    const parsed = resendCodeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const { email } = parsed.data;
 
-    const result = db.resendVerificationCode(String(email));
+    const result = db.resendVerificationCode(email);
     if (!result.success) {
       return res.status(400).json(result);
     }
 
+    if (isProductionMode()) {
+      const { verificationCode: _otp, ...publicResult } = result;
+      return res.json(publicResult);
+    }
+
     res.json(result);
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /customer/resend-code', error);
   }
 });
 
@@ -1244,8 +1329,8 @@ apiRouter.post('/customer/login', authRateLimiter, (req: Request, res: Response)
     }
 
     res.json(result);
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /customer/login', error);
   }
 });
 
@@ -1280,8 +1365,8 @@ apiRouter.post('/customer/social-login', authRateLimiter, (req: Request, res: Re
     }
 
     res.json(result);
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /customer/social-login', error);
   }
 });
 
@@ -1301,8 +1386,8 @@ apiRouter.get('/customer/me', (req: Request, res: Response) => {
     }
 
     res.json({ success: true, customer });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /customer/me', error);
   }
 });
 
@@ -1328,8 +1413,8 @@ apiRouter.get('/customer/export-data', (req: Request, res: Response) => {
     }
 
     res.json(exportResult);
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /customer/export-data', error);
   }
 });
 
@@ -1341,15 +1426,15 @@ apiRouter.post('/customer/delete-account', (req: Request, res: Response) => {
       return res.status(401).json({ success: false, error: 'Authentication required to delete your account.' });
     }
 
-    const { customerId, confirmation } = req.body || {};
-    const targetCustomerId = customerId || ctx.authenticatedCustomerId;
-    if (confirmation !== 'PERMANENTLY_DELETE') {
+    const parsed = customerDeleteAccountSchema.safeParse(req.body);
+    if (!parsed.success) {
       return res.status(400).json({
         success: false,
         error: 'Confirmation string "PERMANENTLY_DELETE" required to purge account',
       });
     }
 
+    const targetCustomerId = parsed.data.customerId || ctx.authenticatedCustomerId;
     if (!verifyCustomerOwnership(req, targetCustomerId)) {
       return res.status(403).json({
         success: false,
@@ -1363,8 +1448,8 @@ apiRouter.post('/customer/delete-account', (req: Request, res: Response) => {
     }
 
     res.json(deleteResult);
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /customer/delete-account', error);
   }
 });
 
@@ -1375,12 +1460,12 @@ apiRouter.put('/customer/profile', (req: Request, res: Response) => {
       return res.status(401).json({ success: false, error: 'Authentication required to update profile.' });
     }
 
-    const { customerId, updates } = req.body || {};
-    const targetCustomerId = customerId || ctx.authenticatedCustomerId;
-    if (!updates || typeof updates !== 'object') {
-      return res.status(400).json({ success: false, error: 'updates payload is required' });
+    const parsed = customerProfileUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
 
+    const targetCustomerId = parsed.data.customerId || ctx.authenticatedCustomerId;
     if (!verifyCustomerOwnership(req, targetCustomerId)) {
       return res.status(403).json({
         success: false,
@@ -1388,11 +1473,11 @@ apiRouter.put('/customer/profile', (req: Request, res: Response) => {
       });
     }
 
-    const safeUpdates = sanitizeCustomerProfileUpdates(updates);
+    const safeUpdates = sanitizeCustomerProfileUpdates(parsed.data.updates);
     const result = db.updateCustomerProfile(targetCustomerId, safeUpdates);
     res.json(result);
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'PUT /customer/profile', error);
   }
 });
 
@@ -1403,12 +1488,12 @@ apiRouter.post('/customer/favourites/toggle', (req: Request, res: Response) => {
       return res.status(401).json({ success: false, error: 'Authentication required to update favourites.' });
     }
 
-    const { customerId, productId } = req.body || {};
-    const targetCustomerId = customerId || ctx.authenticatedCustomerId;
-    if (!productId || typeof productId !== 'string') {
-      return res.status(400).json({ success: false, error: 'productId is required' });
+    const parsed = customerFavouriteToggleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
 
+    const targetCustomerId = parsed.data.customerId || ctx.authenticatedCustomerId;
     if (!verifyCustomerOwnership(req, targetCustomerId)) {
       return res.status(403).json({
         success: false,
@@ -1416,10 +1501,10 @@ apiRouter.post('/customer/favourites/toggle', (req: Request, res: Response) => {
       });
     }
 
-    const favourites = db.toggleCustomerFavourite(targetCustomerId, productId);
+    const favourites = db.toggleCustomerFavourite(targetCustomerId, parsed.data.productId);
     res.json({ success: true, favourites });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /customer/favourites/toggle', error);
   }
 });
 
@@ -1442,8 +1527,8 @@ apiRouter.get('/customer/orders', (req: Request, res: Response) => {
 
     const orders = db.getCustomerOrders(ctx.authenticatedCustomerId);
     res.json({ success: true, count: orders.length, orders });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /customer/orders', error);
   }
 });
 
@@ -1462,8 +1547,8 @@ apiRouter.get('/products/:id/reviews', (req: Request, res: Response) => {
       averageRating,
       reviews,
     });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /products/:id/reviews', error);
   }
 });
 
@@ -1490,8 +1575,8 @@ apiRouter.post('/products/:id/reviews', apiRateLimiter, (req: Request, res: Resp
     });
 
     res.json(result);
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /products/:id/reviews', error);
   }
 });
 
@@ -1547,8 +1632,8 @@ apiRouter.get('/price-alerts', (req: Request, res: Response) => {
 
     const alerts = db.getPriceAlertsByEmail(ctx.authenticatedEmail);
     res.json({ success: true, count: alerts.length, alerts });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /price-alerts', error);
   }
 });
 
@@ -1582,8 +1667,8 @@ apiRouter.delete('/price-alerts/:id', (req: Request, res: Response) => {
       return res.status(404).json({ success: false, error: 'Alert not found or unauthorized' });
     }
     res.json({ success: true, message: 'Price alert cancelled successfully.' });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'DELETE /price-alerts/:id', error);
   }
 });
 
@@ -1608,8 +1693,8 @@ apiRouter.post('/newsletter/subscribe', emailFormRateLimiter, (req: Request, res
     });
 
     res.json({ success: true, message: 'Subscribed to VIP Tech alerts successfully.' });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /newsletter/subscribe', error);
   }
 });
 
@@ -1647,8 +1732,8 @@ apiRouter.post('/contact/send', emailFormRateLimiter, (req: Request, res: Respon
       ticketReference: ticket.reference,
       message: `Your message has been logged as Ticket ${ticket.reference} with MEVO TECH Support.`,
     });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /contact/send', error);
   }
 });
 
@@ -1718,15 +1803,19 @@ apiRouter.get('/admin/auth/status', (req: Request, res: Response) => {
       authenticated,
       admin,
     });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /admin/auth/status', error);
   }
 });
 
 // First-run initial administrator claim (locks permanently once configured)
 apiRouter.post('/admin/auth/bootstrap', authRateLimiter, (req: Request, res: Response) => {
   try {
-    const { email, name, password } = req.body || {};
+    const parsed = adminBootstrapSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+    }
+    const { email, name, password } = parsed.data;
     const result = db.claimInitialAdminAccess({ email, name, password });
     if (!result.success) {
       return res.status(result.statusCode || 400).json({ success: false, error: result.error });
@@ -1736,16 +1825,20 @@ apiRouter.post('/admin/auth/bootstrap', authRateLimiter, (req: Request, res: Res
       token: result.token,
       admin: result.admin,
     });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /admin/auth/bootstrap', error);
   }
 });
 
 // Administrator & staff login
 apiRouter.post('/admin/auth/login', authRateLimiter, (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body || {};
-    const result = db.authenticateAdmin({ email, password });
+    const parsed = adminLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+    }
+    const { email, password } = parsed.data;
+    const result = db.authenticateAdmin({ email: email || undefined, password });
     if (!result.success) {
       return res.status(result.statusCode || 401).json({ success: false, error: result.error });
     }
@@ -1754,8 +1847,8 @@ apiRouter.post('/admin/auth/login', authRateLimiter, (req: Request, res: Respons
       token: result.token,
       admin: result.admin,
     });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /admin/auth/login', error);
   }
 });
 
@@ -1776,8 +1869,8 @@ apiRouter.post('/admin/auth/logout', requireAdmin(), (req: AdminRequest, res: Re
       });
     }
     res.json({ success: true, message: 'Signed out cleanly and invalidated admin session.' });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'POST /admin/auth/logout', error);
   }
 });
 
@@ -1787,8 +1880,8 @@ apiRouter.get('/admin/overview', apiRateLimiter, requireAdmin(), (req: AdminRequ
     const timeframe = typeof req.query.timeframe === 'string' ? req.query.timeframe : 'Last 30 Days';
     const overview = db.getAdminOverview(timeframe);
     res.json({ success: true, overview });
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (error: unknown) {
+    sendInternalError(res, 'GET /admin/overview', error);
   }
 });
 
@@ -1803,8 +1896,8 @@ apiRouter.get(
       const search = typeof req.query.search === 'string' ? req.query.search : undefined;
       const orders = db.getAdminOrders({ status, search });
       res.json({ success: true, count: orders.length, orders });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/orders', error);
     }
   }
 );
@@ -1815,7 +1908,11 @@ apiRouter.patch(
   requireAdmin(['owner', 'admin', 'fulfilment_manager']),
   (req: AdminRequest, res: Response) => {
     try {
-      const { nextStatus, note, courierName, trackingNumber, trackingUrl } = req.body || {};
+      const parsed = adminUpdateOrderSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+      }
+      const { nextStatus, note, courierName, trackingNumber, trackingUrl } = parsed.data;
       const result = db.updateAdminOrder({
         reference: req.params.reference,
         nextStatus: nextStatus as OrderStatus | undefined,
@@ -1829,8 +1926,8 @@ apiRouter.patch(
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.json({ success: true, order: result.order });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'PATCH /admin/orders/:reference', error);
     }
   }
 );
@@ -1844,8 +1941,8 @@ apiRouter.get(
     try {
       const products = db.getProducts({ onlyActive: false });
       res.json({ success: true, count: products.length, products });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/products', error);
     }
   }
 );
@@ -1864,8 +1961,8 @@ apiRouter.post(
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.status(201).json({ success: true, product: result.product });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'POST /admin/products', error);
     }
   }
 );
@@ -1885,8 +1982,8 @@ apiRouter.patch(
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.json({ success: true, product: result.product });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'PATCH /admin/products/:id', error);
     }
   }
 );
@@ -1905,8 +2002,8 @@ apiRouter.post(
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.status(201).json({ success: true, product: result.product });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'POST /admin/products/:id/duplicate', error);
     }
   }
 );
@@ -1920,8 +2017,8 @@ apiRouter.get(
     try {
       const inventory = db.getAdminInventory();
       res.json({ success: true, ...inventory });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/inventory', error);
     }
   }
 );
@@ -1932,24 +2029,29 @@ apiRouter.post(
   requireAdmin(['owner', 'admin', 'inventory_manager']),
   (req: AdminRequest, res: Response) => {
     try {
-      const { quantityChange, type, reason, variantId } = req.body || {};
-      const validTypes = ['RECEIPT', 'ADJUSTMENT', 'DAMAGE', 'RETURN'];
-      const movementType = validTypes.includes(type) ? type : 'ADJUSTMENT';
+      const parsed = adminInventoryAdjustSchema.safeParse({
+        ...req.body,
+        quantityChange: Number(req.body?.quantityChange),
+      });
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+      }
+      const { quantityChange, type, reason, variantId } = parsed.data;
 
       const result = db.adjustInventoryStock({
         productId: req.params.productId,
-        variantId: typeof variantId === 'string' && variantId.trim() ? variantId.trim() : undefined,
-        quantityChange: Number(quantityChange),
-        type: movementType,
-        reason: String(reason || 'Manual depot adjustment'),
+        variantId: variantId && variantId.trim() ? variantId.trim() : undefined,
+        quantityChange,
+        type,
+        reason: reason || 'Manual depot adjustment',
         actor: req.admin?.name || req.admin?.email || 'Inventory Admin',
       });
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.json({ success: true, product: result.product, movement: result.movement });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'POST /admin/inventory/:productId/adjust', error);
     }
   }
 );
@@ -1965,8 +2067,8 @@ apiRouter.get(
       const search = typeof req.query.search === 'string' ? req.query.search : undefined;
       const customers = db.getAdminCustomers({ status, search });
       res.json({ success: true, count: customers.length, customers });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/customers', error);
     }
   }
 );
@@ -1982,8 +2084,8 @@ apiRouter.get(
         return res.status(404).json({ success: false, error: 'Customer account not found' });
       }
       res.json({ success: true, dossier });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/customers/:id/dossier', error);
     }
   }
 );
@@ -1994,10 +2096,11 @@ apiRouter.patch(
   requireAdmin(['owner', 'admin']),
   (req: AdminRequest, res: Response) => {
     try {
-      const { status, reason } = req.body || {};
-      if (status !== 'active' && status !== 'restricted' && status !== 'blocked') {
-        return res.status(400).json({ success: false, error: 'Status must be active, restricted, or blocked.' });
+      const parsed = adminCustomerStatusSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
       }
+      const { status, reason } = parsed.data;
       const result = db.updateCustomerAccountStatus({
         customerId: req.params.id,
         status,
@@ -2008,8 +2111,8 @@ apiRouter.patch(
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.json({ success: true, customer: result.customer });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'PATCH /admin/customers/:id/status', error);
     }
   }
 );
@@ -2023,8 +2126,8 @@ apiRouter.get(
     try {
       const payments = db.getAdminPaymentsSummary();
       res.json({ success: true, ...payments });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/payments', error);
     }
   }
 );
@@ -2128,8 +2231,8 @@ apiRouter.post(
       }
 
       return res.status(400).json({ success: false, error: 'Unsupported reconciliation action.' });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'POST /admin/payments/:reference/reconcile', error);
     }
   }
 );
@@ -2146,8 +2249,8 @@ apiRouter.get(
       const search = typeof req.query.search === 'string' ? req.query.search : undefined;
       const tickets = db.getSupportTickets({ status, priority, search });
       res.json({ success: true, count: tickets.length, tickets });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/tickets', error);
     }
   }
 );
@@ -2158,13 +2261,11 @@ apiRouter.post(
   requireAdmin(['owner', 'admin', 'customer_support', 'fulfilment_manager']),
   (req: AdminRequest, res: Response) => {
     try {
-      const { customerName, customerEmail, subject, message, category, priority, orderReference } = req.body || {};
-      if (!customerName || !customerEmail || !subject || !message) {
-        return res.status(400).json({
-          success: false,
-          error: 'Customer name, email, subject, and message are required.',
-        });
+      const parsed = adminCreateTicketSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
       }
+      const { customerName, customerEmail, subject, message, category, priority, orderReference } = parsed.data;
       const ticket = db.createSupportTicket({
         customerName,
         customerEmail,
@@ -2175,8 +2276,8 @@ apiRouter.post(
         orderReference,
       });
       res.status(201).json({ success: true, ticket });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'POST /admin/tickets', error);
     }
   }
 );
@@ -2187,7 +2288,11 @@ apiRouter.patch(
   requireAdmin(['owner', 'admin', 'customer_support', 'fulfilment_manager']),
   (req: AdminRequest, res: Response) => {
     try {
-      const { status, priority, assignedToId, replyMessage } = req.body || {};
+      const parsed = adminUpdateTicketSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+      }
+      const { status, priority, assignedToId, replyMessage } = parsed.data;
       const result = db.updateSupportTicket({
         id: req.params.id,
         status,
@@ -2201,8 +2306,8 @@ apiRouter.patch(
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.json({ success: true, ticket: result.ticket });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'PATCH /admin/tickets/:id', error);
     }
   }
 );
@@ -2216,8 +2321,8 @@ apiRouter.get(
     try {
       const data = db.getAdminPromotions();
       res.json({ success: true, ...data });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/promotions', error);
     }
   }
 );
@@ -2228,16 +2333,24 @@ apiRouter.post(
   requireAdmin(['owner', 'admin']),
   (req: AdminRequest, res: Response) => {
     try {
+      const parsed = adminCouponSchema.safeParse({
+        ...req.body,
+        value: Number(req.body?.value),
+        minOrderCents: req.body?.minOrderCents !== undefined ? Number(req.body.minOrderCents) : 0,
+      });
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+      }
       const result = db.createOrUpdateCoupon(
-        req.body || {},
+        parsed.data,
         req.admin?.email || 'Admin'
       );
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.json({ success: true, coupon: result.coupon });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'POST /admin/promotions/coupons', error);
     }
   }
 );
@@ -2253,8 +2366,8 @@ apiRouter.delete(
         return res.status(404).json({ success: false, error: 'Coupon code not found' });
       }
       res.json({ success: true, message: 'Coupon deleted.' });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'DELETE /admin/promotions/coupons/:code', error);
     }
   }
 );
@@ -2274,8 +2387,8 @@ apiRouter.patch(
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.json({ success: true, banner: result.banner });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'PATCH /admin/promotions/banners/:id', error);
     }
   }
 );
@@ -2289,8 +2402,8 @@ apiRouter.get(
     try {
       const offers = db.getAdminThirdPartyAds();
       res.json({ success: true, count: offers.length, offers });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/ad-offers', error);
     }
   }
 );
@@ -2306,8 +2419,8 @@ apiRouter.post(
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.json({ success: true, offer: result.offer });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'POST /admin/ad-offers', error);
     }
   }
 );
@@ -2323,8 +2436,8 @@ apiRouter.delete(
         return res.status(404).json({ success: false, error: 'Ad offer not found' });
       }
       res.json({ success: true, message: 'Third-party ad offer deleted.' });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'DELETE /admin/ad-offers/:id', error);
     }
   }
 );
@@ -2342,8 +2455,8 @@ apiRouter.get(
       const timeframe = typeof req.query.timeframe === 'string' ? req.query.timeframe : undefined;
       const report = db.generateAdminReport({ type, timeframe });
       res.json({ success: true, report });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/reports', error);
     }
   }
 );
@@ -2362,8 +2475,8 @@ apiRouter.get(
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
       res.send(report.csvContent);
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/reports/export', error);
     }
   }
 );
@@ -2376,8 +2489,8 @@ apiRouter.get(
   (_req: AdminRequest, res: Response) => {
     try {
       res.json({ success: true, settings: db.getSettings() });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/settings', error);
     }
   }
 );
@@ -2393,8 +2506,8 @@ apiRouter.put(
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.json({ success: true, settings: result.settings });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'PUT /admin/settings', error);
     }
   }
 );
@@ -2408,8 +2521,8 @@ apiRouter.get(
     try {
       const staff = db.getStaffMembers();
       res.json({ success: true, count: staff.length, staff });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/staff', error);
     }
   }
 );
@@ -2420,7 +2533,11 @@ apiRouter.post(
   requireAdmin(['owner', 'admin']),
   (req: AdminRequest, res: Response) => {
     try {
-      const { name, email, role, department, password } = req.body || {};
+      const parsed = adminStaffCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+      }
+      const { name, email, role, department, password } = parsed.data;
       const result = db.createStaffMember({
         name,
         email,
@@ -2433,8 +2550,8 @@ apiRouter.post(
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.status(201).json({ success: true, staff: result.staff });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'POST /admin/staff', error);
     }
   }
 );
@@ -2445,7 +2562,11 @@ apiRouter.patch(
   requireAdmin(['owner', 'admin']),
   (req: AdminRequest, res: Response) => {
     try {
-      const { role, status, department } = req.body || {};
+      const parsed = adminStaffUpdateSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+      }
+      const { role, status, department } = parsed.data;
       const result = db.updateStaffMember({
         id: req.params.id,
         role,
@@ -2458,8 +2579,8 @@ apiRouter.patch(
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.json({ success: true, staff: result.staff });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'PATCH /admin/staff/:id', error);
     }
   }
 );
@@ -2479,8 +2600,8 @@ apiRouter.delete(
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.json({ success: true, message: 'Staff member removed.' });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'DELETE /admin/staff/:id', error);
     }
   }
 );
@@ -2494,8 +2615,8 @@ apiRouter.get(
     try {
       const posture = db.getAdminSecurityPosture();
       res.json({ success: true, posture });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/security', error);
     }
   }
 );
@@ -2518,8 +2639,8 @@ apiRouter.post(
         details: `Revoked ${revokedCount} other active administrator session(s).`,
       });
       res.json({ success: true, revokedCount });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'POST /admin/security/revoke-others', error);
     }
   }
 );
@@ -2530,18 +2651,22 @@ apiRouter.post(
   requireAdmin(),
   (req: AdminRequest, res: Response) => {
     try {
-      const { currentPassword, newPassword } = req.body || {};
+      const parsed = adminChangePasswordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+      }
+      const { currentPassword, newPassword } = parsed.data;
       const result = db.changeStaffPassword({
         staffId: req.admin?.staffId || 'staff_owner_1',
-        currentPassword: String(currentPassword || ''),
-        newPassword: String(newPassword || ''),
+        currentPassword,
+        newPassword,
       });
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
       res.json({ success: true, message: 'Administrator password updated cleanly.' });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'POST /admin/security/change-password', error);
     }
   }
 );
@@ -2575,8 +2700,8 @@ apiRouter.get(
       }
 
       res.json({ success: true, count: logs.length, logs: logs.slice(0, 150) });
-    } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message });
+    } catch (error: unknown) {
+      sendInternalError(res, 'GET /admin/audit-logs', error);
     }
   }
 );
