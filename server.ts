@@ -2,9 +2,12 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import helmet from 'helmet';
 import { apiRouter } from './src/server/api';
 import { apiRateLimiter } from './src/server/security';
+import {
+  createCspNonceMiddleware,
+  createSecurityHeadersMiddleware,
+} from './src/server/securityHeaders';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,16 +19,9 @@ async function startServer() {
   // Trust proxy for accurate rate-limiting behind cloud load balancers
   app.set('trust proxy', 1);
 
-  // Helmet HTTP Security Headers (allow AI Studio cross-origin preview iframe & OAuth popups)
-  app.use(
-    helmet({
-      contentSecurityPolicy: false,
-      xFrameOptions: false,
-      crossOriginEmbedderPolicy: false,
-      crossOriginOpenerPolicy: false,
-      crossOriginResourcePolicy: { policy: 'cross-origin' },
-    })
-  );
+  // Environment-aware HTTP security headers (strict CSP & DENY framing by default outside explicit dev/allowlist)
+  app.use(createCspNonceMiddleware());
+  app.use(createSecurityHeadersMiddleware());
 
   // Middleware for JSON & form parsing (preserve exact rawBody bytes for webhook HMAC/ITN verification)
   app.use(
@@ -65,14 +61,15 @@ async function startServer() {
   // Mount API router
   app.use('/api', apiRouter);
 
-  // OAuth popup callback endpoint (postMessage cross-origin handshake)
+  // OAuth popup callback endpoint (postMessage same-origin handshake with CSP nonce)
   app.get(['/auth/callback', '/auth/callback/'], (_req, res) => {
+    const nonce = String(res.locals.cspNonce || '');
     res.send(`
       <!DOCTYPE html>
       <html>
         <head>
           <title>Authenticating with MEVO TECH...</title>
-          <style>
+          <style nonce="${nonce}">
             body { background: #0c0a13; color: white; font-family: system-ui, -apple-system, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
             .card { background: #171322; border: 1px solid #3b2a59; padding: 32px; border-radius: 16px; text-align: center; max-width: 380px; box-shadow: 0 10px 40px rgba(0,0,0,0.6); }
             .spinner { width: 36px; height: 36px; border: 3px solid rgba(168,85,247,0.2); border-top-color: #a855f7; border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 16px; }
@@ -87,7 +84,7 @@ async function startServer() {
             <h3>Authentication Successful</h3>
             <p>Connecting your account securely to MEVO TECH. This window will close automatically...</p>
           </div>
-          <script>
+          <script nonce="${nonce}">
             try {
               if (window.opener) {
                 var targetOrigin = window.location.origin;

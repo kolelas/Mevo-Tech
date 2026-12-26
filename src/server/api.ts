@@ -907,13 +907,13 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
   }
 });
 
-// Developer sandbox simulated webhook — STRICTLY DISABLED in production
+// Developer/test sandbox simulated webhook — STRICTLY fail-closed outside explicitly enabled dev/test
 apiRouter.post('/payments/simulate-webhook', async (req: Request, res: Response) => {
   try {
     if (!isDevSimulationEnabled()) {
       return res.status(403).json({
         success: false,
-        error: 'Sandbox payment simulation is disabled in production.',
+        error: 'Sandbox payment simulation is disabled in this environment.',
       });
     }
 
@@ -1258,12 +1258,12 @@ apiRouter.post('/customer/social-login', authRateLimiter, (req: Request, res: Re
     }
     const { provider, email, name, avatar, phone } = parsed.data;
 
-    // Never trust unverified client-supplied email/provider assertions in production
+    // Never trust unverified client-supplied email/provider assertions outside explicit dev/test
     if (isProductionMode()) {
       return res.status(403).json({
         success: false,
         error:
-          'Direct unverified social-login claims are disabled in production. Sign in with email/password or a server-verified OAuth ID token.',
+          'Direct unverified social-login claims are disabled in this environment. Sign in with email/password or a server-verified OAuth ID token.',
       });
     }
 
@@ -1652,7 +1652,7 @@ apiRouter.post('/contact/send', emailFormRateLimiter, (req: Request, res: Respon
   }
 });
 
-// Developer-only price drop simulator — STRICTLY DISABLED in production & requires admin auth
+// Developer/test-only price drop simulator — STRICTLY fail-closed & requires admin auth
 apiRouter.post(
   '/products/:productId/simulate-price-drop',
   requireAdmin(['owner', 'admin']),
@@ -1661,7 +1661,7 @@ apiRouter.post(
       if (!isDevSimulationEnabled()) {
         return res.status(403).json({
           success: false,
-          error: 'Price drop simulation is disabled in production.',
+          error: 'Price drop simulation is disabled in this environment.',
         });
       }
 

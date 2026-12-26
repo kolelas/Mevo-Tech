@@ -223,9 +223,10 @@ export class PayFastProvider implements IPaymentProvider {
       };
     }
 
-    // Perform server-to-server ITN validation in live mode or when explicitly enabled
+    // Perform server-to-server ITN validation in live mode, non-dev/test environments, or when explicitly enabled
     let remoteValidated = false;
-    const requireRemoteCheck = !this.isSandbox || process.env.PAYFAST_REMOTE_VALIDATE === 'true';
+    const requireRemoteCheck =
+      !this.isSandbox || isProductionMode() || process.env.PAYFAST_REMOTE_VALIDATE === 'true';
     if (requireRemoteCheck) {
       remoteValidated = await this.validateItnWithPayfast(rawParamString);
       if (!remoteValidated) {

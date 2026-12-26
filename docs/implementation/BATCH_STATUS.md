@@ -54,3 +54,30 @@ Recorded in `/docs/learning/REFERENCE_CHECK_LOG.md`:
 - **In-memory persistence:** Server restarts reset orders, users, claimed admin auth, and webhook idempotency keys.
 - **Social login:** Direct unverified claims are blocked in production (`403`) until server-side ID token verification is wired.
 - **Pending User Decision (Products Page Revert):** `AdminProductDetailView.tsx` remains intact awaiting explicit confirmation.
+
+---
+
+## Batch 1 Final Correction & Verification (Completed Locally `2026-12-26`)
+
+- **Starting/Final Commit SHAs:** *Unavailable inside this container — `/app/applet` contains no `.git` directory (referenced starting commit `9f1446218765cb7de9c7252432b322b2ec3098c3` must be checked and pushed from the connected GitHub repo `https://github.com/kolelas/Mevo-Tech`, branch `main`).*
+- **Files Created / Modified:**
+  - `src/server/security.ts` (strict explicit `development`/`test` + `ALLOW_DEV_SIMULATION === 'true'` simulation gate; fail-closed `isProductionMode()`; `staging` + `production` secret enforcement)
+  - `src/server/securityHeaders.ts` (new Helmet v8 environment-aware CSP with per-request nonces, `frame-ancestors 'none'` + `X-Frame-Options: DENY` default, strict exact HTTPS `PREVIEW_FRAME_ANCESTORS` validator ignoring `Origin`/`Referer`)
+  - `server.ts` (wired `createCspNonceMiddleware()` + `createSecurityHeadersMiddleware()` and nonce-tagged `/auth/callback` style/script)
+  - `src/server/payment/index.ts` (replaced import-time cached provider singletons with dynamic per-call factories so runtime env vars are always honored)
+  - `src/server/payment/payfast.ts` (enforced remote ITN validation outside explicit dev/test sandbox mode)
+  - `src/server/api.ts` (accurate fail-closed `403` messages on simulation and unverified social-login routes)
+  - `src/server/batch1Verification.test.ts` (new 9-test verification suite)
+  - `package.json` (explicit `NODE_ENV=test` in `"test"` script and registered `src/server/batch1Verification.test.ts`)
+  - `.github/workflows/ci.yml` (runs `npm test`, `npm run lint`, and `npm run build` on `main` push/PR)
+  - `.env.example` (documented `ALLOW_DEV_SIMULATION=false` and `PREVIEW_FRAME_ANCESTORS=`)
+  - Docs updated: `REFERENCE_CHECK_LOG.md`, `SECURITY_MODEL.md`, `PRODUCTION_READINESS.md`, `BATCH_STATUS.md`
+- **Bug Found & Fixed During Final Verification:**
+  - `src/server/payment/index.ts` previously instantiated all 5 payment provider adapters once at module import time, freezing stale `process.env` snapshots (caught by the new currency-mismatch Paystack raw-body webhook test). Converted to factory instantiation.
+- **Verification Status:**
+  - `npm test`: **Locally Tested — `84/84` passed (`0` failures)** (`NODE_ENV=test`).
+  - `npm run lint` (`tsc --noEmit`): **Locally Tested — Passed (`0` errors)**.
+  - `npm run build` (`vite build`): **Locally Tested — Succeeded**.
+  - **GitHub Actions CI:** Workflow file created (`.github/workflows/ci.yml`); **live run URL pending push** to connected GitHub repository.
+  - **External Payment Gateways:** **Awaiting Credentials** (not externally verified).
+- **Scope Preserved:** Batch 2 not started; no supplier/pricing/shipping modules, redesigns, or unrelated changes introduced. Storefront, admin overview, and `AdminProductDetailView.tsx` preserved intact.

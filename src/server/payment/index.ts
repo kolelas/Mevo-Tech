@@ -6,24 +6,24 @@ import { OzowProvider } from './ozow';
 import { PaystackProvider } from './paystack';
 import { CryptoPaymentProvider } from './crypto';
 
-const providers: Record<PaymentProvider, IPaymentProvider> = {
-  payfast: new PayFastProvider(),
-  payflex: new PayflexProvider(),
-  ozow: new OzowProvider(),
-  paystack: new PaystackProvider(),
-  crypto: new CryptoPaymentProvider(),
+const providerFactories: Record<PaymentProvider, () => IPaymentProvider> = {
+  payfast: () => new PayFastProvider(),
+  payflex: () => new PayflexProvider(),
+  ozow: () => new OzowProvider(),
+  paystack: () => new PaystackProvider(),
+  crypto: () => new CryptoPaymentProvider(),
 };
 
 export function getPaymentProvider(id: PaymentProvider): IPaymentProvider {
-  const provider = providers[id];
-  if (!provider) {
+  const factory = providerFactories[id];
+  if (!factory) {
     throw new Error(`Unsupported payment provider: ${id}`);
   }
-  return provider;
+  return factory();
 }
 
 export function getAllPaymentProviders(): IPaymentProvider[] {
-  return Object.values(providers);
+  return Object.values(providerFactories).map((factory) => factory());
 }
 
 export * from './types';

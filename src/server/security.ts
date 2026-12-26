@@ -4,12 +4,35 @@ import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
 import { StaffRole } from '../types';
 
-export function isProductionMode(): boolean {
-  return process.env.NODE_ENV === 'production';
+export function getRuntimeEnvironment(): string {
+  return (process.env.NODE_ENV ?? '').trim().toLowerCase();
 }
 
+export function isExplicitDevOrTestEnvironment(): boolean {
+  const env = getRuntimeEnvironment();
+  return env === 'development' || env === 'test';
+}
+
+/**
+ * Fails closed for production, staging, unknown, or unset environments.
+ * Only explicit "development" or "test" environments return false.
+ */
+export function isProductionMode(): boolean {
+  return !isExplicitDevOrTestEnvironment();
+}
+
+/**
+ * Permits developer/test simulations strictly when NODE_ENV is explicitly
+ * "development" or "test" AND ALLOW_DEV_SIMULATION is explicitly set to "true".
+ * Fails closed for production, staging, unknown, unset, or missing opt-in flag.
+ */
 export function isDevSimulationEnabled(): boolean {
-  return !isProductionMode() && process.env.ALLOW_DEV_SIMULATION !== 'false';
+  return isExplicitDevOrTestEnvironment() && process.env.ALLOW_DEV_SIMULATION === 'true';
+}
+
+function isStrictSecretEnvironment(): boolean {
+  const env = getRuntimeEnvironment();
+  return env === 'production' || env === 'staging';
 }
 
 function resolveSigningSecret(envName: 'JWT_SECRET' | 'ADMIN_JWT_SECRET'): string {
@@ -17,12 +40,12 @@ function resolveSigningSecret(envName: 'JWT_SECRET' | 'ADMIN_JWT_SECRET'): strin
   if (configured && configured.length >= 24) {
     return configured;
   }
-  if (isProductionMode()) {
+  if (isStrictSecretEnvironment()) {
     throw new Error(
-      `[SECURITY] Missing or weak ${envName}. Production requires a secret of at least 24 characters.`
+      `[SECURITY] Missing or weak ${envName}. Production and staging require a secret of at least 24 characters.`
     );
   }
-  // Ephemeral CSPRNG fallback allowed strictly outside production
+  // Ephemeral CSPRNG fallback allowed strictly outside production/staging
   return crypto.randomBytes(32).toString('hex');
 }
 

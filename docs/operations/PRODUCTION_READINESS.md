@@ -1,27 +1,37 @@
 # MEVO TECH — Production Readiness Checklist
 
-**Last Evaluated:** `2026-12-26` (Post-Batch 1)  
-**Overall Verdict:** **NOT PRODUCTION READY** (Security & Payment Code Hardened; Durable DB, Live Credentials, Supplier/Pricing Batches & Regulatory Sign-Offs Still Open)
+**Last Evaluated:** `2026-12-26` (Post-Batch 1 Final Correction)  
+**Overall Verdict:** **NOT PRODUCTION READY** (Security Headers & Fail-Closed Gates Locally Verified; CI Run Pending Push; Durable DB, Live Credentials, Supplier/Pricing Batches & Regulatory Sign-Offs Open)
+
+---
+
+## Verification Legend
+- **Implemented:** Code present in repository.
+- **Locally Tested:** Verified in this container via `npm test`, `npm run lint`, and `npm run build`.
+- **CI Verified:** Passed in remote GitHub Actions (`push`/`pull_request` to `main`).
+- **Externally Verified:** Verified against real live/sandbox third-party gateway endpoints.
+- **Awaiting Credentials:** Blocked pending merchant/supplier API credentials or onboarding.
 
 ---
 
 ## Readiness Matrix
 
-| Area | Status | Evidence / Blockers |
-|---|---|---|
-| TypeScript, Build & Tests | **Pass (Batch 1)** | `npm test` **`75/75` passing**, `vite build` succeeded, `tsc --noEmit` 0 errors (`2026-12-26`). |
-| Security Hardening (Code Level) | **Substantially Remediated (Batch 1)** | Unsigned header trust removed, JWT + IDOR checks enforced, plaintext password fallback removed, Zod validation active, sim routes blocked in prod, `postMessage` origin restricted, `firestore.rules` tightened. Open items: durable session/rate-limit store, server-side OAuth ID token verification, standalone CSP, HttpOnly cookies, Firestore custom claims. |
-| Payment Integrity (Code Level) | **Hardened / Awaiting Live Verification** | Fail-closed signatures across all 5 adapters, raw-body capture, timing-safe compares, webhook idempotency ledger, currency/amount mismatch hold (`FULFILMENT_ON_HOLD`), honest manual-review refund gating. **BLOCKER:** No live merchant credentials or external end-to-end payment/refund verification yet. |
-| Persistent Database | **BLOCKER** | Server (`src/server/db.ts`), admin sessions, and webhook idempotency ledger remain in volatile process memory. |
-| Git Traceability & CI | **BLOCKER** | `/app/applet` has no `.git` directory; commit SHA & push must be performed from the connected GitHub repository. |
-| Dropshipping Architecture Alignment | **BLOCKER** | Codebase still models domestic Sandton depot warehouse inventory (`onHandQuantity`, `reservedQuantity`, local courier copy). |
-| International Supplier Integrations | **BLOCKER** | Zero supplier APIs connected (CJdropshipping, BigBuy pending credentials & eligibility review). |
-| Hybrid Pricing & FX Engine | **BLOCKER** | No live FX conversion, landed-cost calculator, margin-floor check, manual-override lock, or price history table. |
-| International Tax, Customs & Regulatory | **BLOCKER** | Hardcoded 15% ZA VAT & single ZAR currency. ICASA, NRCS, SARS customs/RLA, and EU IOSS reviews remain open for qualified human sign-off. |
-| Privacy & POPIA Compliance | **INCOMPLETE** | Cross-border supplier PII transfer disclosures (POPIA Section 72), Information Officer registration, and ad-tracking consent flows need legal verification. |
-| Transactional Email | **BLOCKER** | No real email delivery provider connected. |
-| Monitoring, Backups & Recovery | **NOT STARTED** | No structured logging/alerting, error tracking, backup strategy, or disaster-recovery runbook yet. |
-| Production Secrets & Config | **BLOCKER** | Production `JWT_SECRET`, `ADMIN_JWT_SECRET`, `ADMIN_PASSCODE`, payment keys, and supplier keys must be configured in Secret Manager (server now fails loudly in prod if JWT secrets are absent/weak). |
+| Area | Status | Verification Tier | Evidence / Blockers |
+|---|---|---|---|
+| TypeScript, Build & Tests | **Pass (Batch 1 Final)** | **Locally Tested** (CI pending push) | `npm test` **`84/84` passing**, `vite build` succeeded, `tsc --noEmit` 0 errors (`2026-12-26`). |
+| Security Hardening (Code Level) | **Hardened (Batch 1 Final)** | **Implemented & Locally Tested** | Fail-closed simulation gate (`NODE_ENV` explicit `development`/`test` + `ALLOW_DEV_SIMULATION === 'true'`), strict nonce-based CSP + `frame-ancestors 'none'` + `X-Frame-Options: DENY`, HTTPS-only `PREVIEW_FRAME_ANCESTORS` allowlist ignoring `Origin`/`Referer`, unsigned header trust removed, JWT + IDOR checks, Zod validation, `firestore.rules` tightened. Open: durable session/rate-limit store, server-side OAuth ID token verification, HttpOnly cookies, Firestore custom claims. |
+| Payment Integrity (Code Level) | **Hardened** | **Implemented & Locally Tested** / **Awaiting Credentials** | Fail-closed signatures across all 5 adapters, dynamic adapter factory config, raw-body capture, timing-safe compares, PayFast remote ITN validator tested with mocked `VALID`/`INVALID` responses, idempotency ledger, currency/amount mismatch holds (`FULFILMENT_ON_HOLD`), honest manual-review refund gating. **Not Externally Verified:** Live/sandbox credentials required. |
+| GitHub Actions CI | **Workflow Added** | **Implemented** (Not CI Verified yet) | `.github/workflows/ci.yml` created to run `npm test`, `npm run lint`, and `npm run build` on `main`. Live run URL unavailable until pushed from connected GitHub repo. |
+| Persistent Database | **BLOCKER** | Not Implemented | Server (`src/server/db.ts`), admin sessions, and webhook idempotency ledger remain in volatile process memory. |
+| Git Traceability | **BLOCKER** | Unavailable in Container | `/app/applet` has no `.git` directory; starting/final commit SHAs and push must be performed from `https://github.com/kolelas/Mevo-Tech`. |
+| Dropshipping Architecture Alignment | **BLOCKER** | Not Started (Batch 2+) | Codebase still models domestic Sandton depot warehouse inventory (`onHandQuantity`, `reservedQuantity`, local courier copy). |
+| International Supplier Integrations | **BLOCKER** | **Awaiting Credentials** | Zero supplier APIs connected (CJdropshipping, BigBuy pending credentials & eligibility review). |
+| Hybrid Pricing & FX Engine | **BLOCKER** | Not Started | No live FX conversion, landed-cost calculator, margin-floor check, manual-override lock, or price history table. |
+| International Tax, Customs & Regulatory | **BLOCKER** | Not Started | Hardcoded 15% ZA VAT & single ZAR currency. ICASA, NRCS, SARS customs/RLA, and EU IOSS reviews remain open for qualified human sign-off. |
+| Privacy & POPIA Compliance | **INCOMPLETE** | Partial | Cross-border supplier PII transfer disclosures (POPIA Section 72), Information Officer registration, and ad-tracking consent flows need legal verification. |
+| Transactional Email | **BLOCKER** | **Awaiting Credentials** | No real email delivery provider connected. |
+| Monitoring, Backups & Recovery | **NOT STARTED** | Not Started | No structured logging/alerting, error tracking, backup strategy, or disaster-recovery runbook yet. |
+| Production Secrets & Config | **BLOCKER** | **Awaiting Credentials** | Production `JWT_SECRET`, `ADMIN_JWT_SECRET`, `ADMIN_PASSCODE`, payment keys, and supplier keys must be configured in Secret Manager (server fails loudly in prod/staging if JWT secrets are absent/weak). |
 
 ---
 
