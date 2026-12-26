@@ -1,7 +1,9 @@
 # MEVO TECH — Implementation Batch Status
 
-**Last Updated:** `2026-12-26`  
-**Latest Commit SHA (in this container):** *Unavailable — `/app/applet` has no `.git` repository; verify and commit/push Batch 1 from the connected GitHub repository (`https://github.com/kolelas/Mevo-Tech`, branch `main`, starting docs commit `9368cf00aa8292b144133d4676d345b7641a556b`).*
+**Last Updated:** `2026-12-26` (Final Batch 1 Documentation Accuracy Correction)  
+**Latest Verified Commit SHA (Batch 1 Code & Security Gates):** `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` (`https://github.com/kolelas/Mevo-Tech`, branch `main`)  
+**Latest Successful CI Run (for `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`):** `https://github.com/kolelas/Mevo-Tech/actions/runs/51980686940`  
+*(Note: This documentation-only accuracy correction was applied after `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` passed CI; because the `/app/applet` container workspace has no `.git` directory, syncing this documentation commit to GitHub must be performed from the connected GitHub repository.)*
 
 ---
 
@@ -49,7 +51,7 @@ Recorded in `/docs/learning/REFERENCE_CHECK_LOG.md`:
 3. Removed non-existent `'PACKED'` status from `PAYMENT_VERIFIED_STATUSES` in `idempotency.ts` (caught by `tsc --noEmit`).
 
 ### 6. Honest Remaining Limitations (Do NOT Start Batch 2 Until Approved)
-- **No `.git` repo in this container:** Unable to verify starting SHA `9368cf00aa8292b144133d4676d345b7641a556b` locally or push commits. Sync changes to GitHub repository manually.
+- **GitHub Synchronization:** Initial Batch 1 workspace edits were subsequently integrated and verified under commit `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`.
 - **No live payment gateway credentials:** External live/sandbox verification of PayFast ITN remote POST, Paystack Initialize, Ozow One API/Payments API, Payflex onboarding, and Crypto gateway selection remain open.
 - **In-memory persistence:** Server restarts reset orders, users, claimed admin auth, and webhook idempotency keys.
 - **Social login:** Direct unverified claims are blocked in production (`403`) until server-side ID token verification is wired.
@@ -57,9 +59,9 @@ Recorded in `/docs/learning/REFERENCE_CHECK_LOG.md`:
 
 ---
 
-## Batch 1 Final Correction & Verification (Completed Locally `2026-12-26`)
+## Batch 1 Final Correction & Verification (Completed `2026-12-26`)
 
-- **Starting/Final Commit SHAs:** *Unavailable inside this container — `/app/applet` contains no `.git` directory (referenced starting commit `9f1446218765cb7de9c7252432b322b2ec3098c3` must be checked and pushed from the connected GitHub repo `https://github.com/kolelas/Mevo-Tech`, branch `main`).*
+- **Superseded Commit Progression:** Built after commit `9f1446218765cb7de9c7252432b322b2ec3098c3`; subsequently verified on `main` under commit `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`.
 - **Files Created / Modified:**
   - `src/server/security.ts` (strict explicit `development`/`test` + `ALLOW_DEV_SIMULATION === 'true'` simulation gate; fail-closed `isProductionMode()`; `staging` + `production` secret enforcement)
   - `src/server/securityHeaders.ts` (new Helmet v8 environment-aware CSP with per-request nonces, `frame-ancestors 'none'` + `X-Frame-Options: DENY` default, strict exact HTTPS `PREVIEW_FRAME_ANCESTORS` validator ignoring `Origin`/`Referer`)
@@ -78,15 +80,15 @@ Recorded in `/docs/learning/REFERENCE_CHECK_LOG.md`:
   - `npm test`: **Locally Tested — `84/84` passed (`0` failures)** (`NODE_ENV=test`).
   - `npm run lint` (`tsc --noEmit`): **Locally Tested — Passed (`0` errors)**.
   - `npm run build` (`vite build`): **Locally Tested — Succeeded**.
-  - **GitHub Actions CI:** Workflow file created (`.github/workflows/ci.yml`); **live run URL pending push** to connected GitHub repository.
+  - **GitHub Actions CI:** Workflow `.github/workflows/ci.yml` succeeded in subsequent run `https://github.com/kolelas/Mevo-Tech/actions/runs/51980686940` (`0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`).
   - **External Payment Gateways:** **Awaiting Credentials** (not externally verified).
 - **Scope Preserved:** Batch 2 not started; no supplier/pricing/shipping modules, redesigns, or unrelated changes introduced. Storefront, admin overview, and `AdminProductDetailView.tsx` preserved intact.
 
 ---
 
-## Batch 1 CI Failure & Server Environment Final Fix (Completed Locally `2026-12-26`)
+## Batch 1 CI Failure & Server Environment Final Fix (Completed `2026-12-26`)
 
-- **Starting / Final Commit SHAs:** Referenced starting commit `a0cc54845cfe52fabc24f95e322670d024fb659d`. Final commit SHA and push are **unavailable inside this container** because `/app/applet` has no `.git` directory; commit and push from `https://github.com/kolelas/Mevo-Tech` (`main`).
+- **Commit Progression:** Addressed CI failure following `a0cc54845cfe52fabc24f95e322670d024fb659d`; all fixes subsequently committed and verified under `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`.
 - **Failed CI Run Diagnosed:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51976856508`
   - **Root cause:** `package.json` declared `esbuild: "^0.25.0"`, conflicting with Vite 8's optional peer requirement (`esbuild: "^0.27.0 || ^0.28.0"`) when resolving Vite `8.4.6`, causing `npm install` to exit with `ERESOLVE`.
 - **Dependency Resolution Fix:**
@@ -104,7 +106,7 @@ Recorded in `/docs/learning/REFERENCE_CHECK_LOG.md`:
   - `npm test` (`NODE_ENV=test`): **Passed — `89/89` (`0` failed, `0` skipped)**.
   - `npm run lint` (`tsc --noEmit`): **Passed — `0` errors**.
   - `npm run build` (`vite build`): **Succeeded**.
-- **Replacement GitHub Actions CI Run:** **Pending push** from connected GitHub repository (cannot execute `git push` or retrieve a live Actions run URL from inside this container without `.git`). **Batch 2 remains blocked until pushed CI passes.**
+- **Resolved GitHub Actions CI Run:** Verified passing in `https://github.com/kolelas/Mevo-Tech/actions/runs/51980686940` on commit `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`.
 
 ---
 
@@ -124,28 +126,28 @@ Recorded in `/docs/learning/REFERENCE_CHECK_LOG.md`:
   - `npm test`: **`94/94` passed (`0` failures, `0` skipped)**.
   - `npm run lint` (`tsc --noEmit`): **Passed (`0` errors)**.
   - `npm run build` (`vite build`): **Succeeded**.
-- **Stop Gate:** Batch 1 is complete in local workspace; **do NOT proceed to Batch 2** until changes are committed/pushed to `https://github.com/kolelas/Mevo-Tech`, CI passes cleanly, and user approves Batch 2 persistence/dropshipping architecture migration.
+- **Stop Gate:** Code remediation verified under commit `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` and CI run `51980686940`; **do NOT proceed to Batch 2** until user approves Batch 2 persistence and dropshipping architecture migration.
 
 ---
 
-## Batch 1 — Final Security Gates & Documentation Correction (Completed Locally `2026-12-26`)
+## Batch 1 — Final Security Gates & Documentation Accuracy Correction (`2026-12-26`)
 
-- **Reviewed Starting Commit SHA:** `8f170b69c882ca85fb46a09f909c3f18d5f1c626`
-- **Reviewed Baseline CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51979538356` *(passed at reviewed baseline; post-edit commit SHA and replacement CI run pending manual commit/push because `/app/applet` contains no `.git` repository)*
-- **Files Created / Modified:**
+- **Latest Verified Commit SHA:** `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` (`https://github.com/kolelas/Mevo-Tech`, branch `main`)
+- **Latest Successful CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51980686940` *(passed `npm test`, `npm run lint`, and `npm run build`)*
+- **Files Covered by Batch 1 Code Commit (`0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`) & Doc Correction:**
   - `src/types/index.ts`, `src/server/validation.ts`: Added `'inactive'` alongside `'active' | 'suspended'` in `StaffMember['status']` and Zod `adminStaffUpdateSchema`.
-  - `src/server/security.ts`: Added `revokeAdminSessionsForStaff(staffId)` to immediately invalidate all active JTIs for suspended, deactivated, or deleted staff.
+  - `src/server/security.ts`: Added `revokeAdminSessionsForStaff(staffId)` over process-local `activeAdminSessions` / `revokedAdminJtis` memory registries for suspended, deactivated, or deleted staff.
   - `src/server/db.ts`: Removed synthetic unlinked `'staff_owner_claimed'` / `'staff_env_owner'` login fallbacks in `authenticateAdmin()` (requiring an existing `status === 'active'` record in `this.staff`); wired `revokeAdminSessionsForStaff()` on status change / deletion; blocked self/last-owner deactivation cleanly.
-  - `src/server/api.ts`: Enforced fail-closed staff lookup & live role resolution in `requireAdmin()`, `getOptionalAdminFromBearer()`, and `GET /api/admin/auth/status`; replaced split webhook idempotency checks with atomic synchronous `claim()` -> mutate -> `commit()` / `try-finally release()`; gated `POST /api/payments/initiate` and `POST /api/payments/:provider/webhook` closed with **`503 Service Unavailable`** outside explicit `development`/`test` while `webhookIdempotency.isDurable === false`.
-  - `src/server/payment/idempotency.ts`: Rewrote `WebhookIdempotencyLedger` (`isDurable = false`) around explicit `CLAIMED` / `PROCESSED` records via `claim()`, `commit()`, and `release()`.
-  - `firestore.rules`: Removed **all** hardcoded admin email allowlists (`blacquebeat@gmail.com`, `admin@mevotech.co.za`, `owner@mevotech.co.za`), enforced custom-claim-only `request.auth.token.admin == true`, scoped `/test/{docId}` & `/settings/{settingId}`, added explicit deny blocks for `/admins`, `/webhookEvents`, `/adminSessions`, enforced `email_verified == true` + schema `hasOnly` on `/priceAlerts`, and **deployed live** via Firebase RPC `DeployRules` (`{}` success).
-  - `src/server/batch1FinalGates.test.ts` & `package.json`: Added 5 regression tests covering admin fail-closed authorization, zero-allowlist Firestore rules, atomic webhook idempotency, concurrent duplicate webhook blocking (`409`), failed-transition retry release, and production `503` live-payment block.
-  - `docs/learning/REFERENCE_CHECK_LOG.md`, `docs/architecture/SECURITY_MODEL.md`, `docs/architecture/INTEGRATION_REGISTER.md`, `docs/operations/PRODUCTION_READINESS.md`, `docs/implementation/BATCH_STATUS.md`: Updated governance, persistence assessment, Starter Tier IAM disclosures, and honest production blockers.
+  - `src/server/api.ts`: Enforced fail-closed staff lookup & live `staffMember.role` precedence in `requireAdmin()`, `getOptionalAdminFromBearer()`, and `GET /api/admin/auth/status`; converted webhook handler to single-process `claim()` -> mutate -> `commit()` / `try-finally release()`; gated `POST /api/payments/initiate` and `POST /api/payments/:provider/webhook` closed with **`503 Service Unavailable`** outside explicit `development`/`test` while `webhookIdempotency.isDurable === false`.
+  - `src/server/payment/idempotency.ts`: Rewrote `WebhookIdempotencyLedger` (`isDurable = false`, volatile process-local `Map` only) around explicit `CLAIMED` / `PROCESSED` records via `claim()`, `commit()`, and `release()`.
+  - `firestore.rules`: Removed **all** hardcoded admin email allowlists (`blacquebeat@gmail.com`, `admin@mevotech.co.za`, `owner@mevotech.co.za`), enforced custom-claim-only `request.auth.token.admin == true` (custom claims **not provisioned** under Starter Tier, so `isAdmin()` fails closed), scoped `/test/connection` & `/settings/store`, added explicit deny blocks for `/admins`, `/webhookEvents`, `/adminSessions`, and enforced `email_verified == true` + schema `hasOnly` on `/priceAlerts`. Workspace history records Firebase RPC `DeployRules` (`{}`), whereas independent live runtime custom-claim testing and offline Java emulator testing have **not** been executed.
+  - `src/server/batch1FinalGates.test.ts` & `package.json`: Added 5 regression suites verifying admin fail-closed authorization, zero-allowlist Firestore rules, single-process atomic webhook idempotency, concurrent duplicate webhook blocking (`409`), failed-transition retry release, and production `503` live-payment block.
+  - **Documentation-Only Accuracy Update (current turn):** Updated `docs/implementation/BATCH_STATUS.md`, `docs/operations/PRODUCTION_READINESS.md`, and `docs/architecture/SECURITY_MODEL.md` to record commit `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`, CI run `51980686940`, non-durable process-local limits, unprovisioned Firebase custom claims, and exact code behavior.
 - **Verification Results (`2026-12-26`, Node `v22.24.0`):**
   - `npm test` (`NODE_ENV=test`): **`99/99` passed (`0` failures, `0` skipped)**.
   - `npm run lint` (`tsc --noEmit`): **Passed (`0` errors)**.
   - `npm run build` (`vite build`): **Succeeded**.
-  - Live `DeployRules` (`firestore.rules`): **Deployed cleanly (`{}`)** *(offline Java emulator unavailable in container due to missing `java` binary)*.
-- **Stop Gate:** **STOPPED prior to Batch 2.** No supplier, pricing, shipping modules, or UI redesigns introduced. Deployment & live checkout remain **blocked** until Batch 2 delivers durable transactional persistence and external provider credentials are configured.
+- **Stop Gate:** **STOPPED prior to Batch 2.** No application code, security logic, payment logic, DB architecture, supplier modules, or UI were altered in this documentation-only pass.
+
 
 

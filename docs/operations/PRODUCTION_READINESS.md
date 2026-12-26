@@ -1,62 +1,73 @@
 # MEVO TECH — Production Readiness Checklist
 
-**Last Evaluated:** `2026-12-26` (Batch 1 Final Security Gates & Documentation Correction)  
-**Baseline Reviewed Commit:** `8f170b69c882ca85fb46a09f909c3f18d5f1c626`  
-**Reviewed CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51979538356` *(passed at reviewed baseline; post-edit commit & CI run pending repository sync because `/app/applet` has no `.git` directory)*  
-**Overall Verdict:** **NOT PRODUCTION READY — DEPLOYMENT / LAUNCH GATES BLOCKED**  
-*(Batch 1 application-level security remediation is complete and locally verified `99/99`; live payment initiation/webhooks are intentionally disabled `503` outside `development`/`test` until durable transactional persistence and external credentials are in place.)*
+**Last Evaluated:** `2026-12-26` (Batch 1 Documentation Accuracy Correction)  
+**Latest Verified Code Commit SHA:** `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` (`https://github.com/kolelas/Mevo-Tech`, branch `main`)  
+**Latest Successful CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51980686940`  
+**Overall Verdict:** **NOT PRODUCTION READY — LAUNCH & LIVE PAYMENT GATES BLOCKED**  
+*(Batch 1 application security remediation is committed, CI-verified at `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`, and locally verified `99/99`; live payment initiation and webhooks remain fail-closed `503` outside `development`/`test` until durable transactional persistence and external credentials are provisioned in Batch 2+.)*
 
 ---
 
 ## 1. Current Component Status Matrix
 
-| Area | Status | Honest Evidence / Blocking Reason |
+| Area | Status | Verified Implementation & Blocking Reason |
 |---|---|---|
-| **Code-Level Security Remediation (Batch 1)** | **Implemented & Locally Tested (`99/99`)** | Fail-closed admin RBAC (missing/deleted/suspended/inactive deny + revoke), zero-allowlist `firestore.rules` (deployed live via `DeployRules`), atomic synchronous webhook idempotency (`claim`/`commit`/`release`), production `503` payment block when non-durable, strict env/simulation/CSP/serverMode gates. |
-| **Durable Persistence (`db.ts`, sessions, rate limits, idempotency)** | **BLOCKED — In-Memory Only (`isDurable = false`)** | All 19 entity stores, admin JTIs, rate-limit counters, and `WebhookIdempotencyLedger` reset on restart and are unsafe across multiple instances. Requires Cloud SQL/PostgreSQL or IAM-upgraded Firestore in **Batch 2**. |
-| **Payment Gateways (PayFast, Paystack, Ozow, Payflex, Crypto)** | **DISABLED IN PRODUCTION (`503`) / BLOCKED** | Hardened adapters and raw-body HMAC/MD5/SHA-512 checks exist, **but** live initiation & webhooks fail closed `503` whenever `webhookIdempotency.isDurable === false`, and **no live merchant credentials** exist for any gateway. |
-| **Supplier APIs (CJdropshipping, BigBuy)** | **NOT STARTED (Scheduled Batch 3+)** | Preserved out of Batch 1 scope; **blocked** by supplier account onboarding & API keys (`CJ_ACCESS_TOKEN`, `BIGBUY_API_KEY`). |
-| **Customer Accounts & Email Delivery** | **NOT DURABLE / EMAIL DISCONNECTED** | Customer accounts, bcrypt hashes, OTP attempt counters, carts, and orders sit in volatile memory only. No live SMTP/transactional email provider connected (`EMAIL_PROVIDER`/`EMAIL_API_KEY` absent); social login gated `403` outside dev/test. |
-| **Firebase (`hardy-handbook-tmn89` / `ai-studio-mevotechsouthafr-...`)** | **Client Probe + Zero-Allowlist Rules Live; Admin IAM Blocked** | `firestore.rules` updated & deployed via `DeployRules` (`request.auth.token.admin == true` only). Starter Tier prevents `firebase-admin` custom-claim minting & IAM-backed server Firestore writes until Cloud Billing + IAM roles are granted. Offline Java Firestore emulator test unavailable in this container (no `java` binary). |
+| **Code-Level Security Remediation (Batch 1)** | **Committed, CI-Verified (`51980686940`) & Locally Tested (`99/99`)** | Fail-closed admin RBAC (missing/deleted `401` + suspend/inactive `403`, live `staff.role` precedence, instant `jti` revocation), zero-email-allowlist `firestore.rules`, process-local atomic webhook idempotency (`claim`/`commit`/`release`), production/staging/unknown `503` live-payment block when `isDurable === false`, and fail-closed simulation/CSP/server-mode gates. |
+| **Durable Persistence (`src/server/db.ts`, sessions, rate limits, idempotency)** | **NOT DURABLE — Volatile Process-Local Memory Only (`isDurable = false`)** | All 19 entity stores (`db.ts`), `activeAdminSessions`/`revokedAdminJtis` (`security.ts`), `WebhookIdempotencyLedger` (`idempotency.ts`), and `express-rate-limit` `MemoryStore` counters disappear on restart and are **unsafe under multiple instances**. |
+| **Payment Gateways (PayFast, Paystack, Ozow, Payflex, Crypto)** | **DISABLED IN PRODUCTION (`503`) / AWAITING DURABLE DB & LIVE CREDENTIALS** | Adapters and raw-body signature verifiers exist, **but** `POST /api/payments/initiate` and `POST /api/payments/:provider/webhook` return `503` outside `development`/`test` while `webhookIdempotency.isDurable === false`; **zero live merchant credentials** or live gateway verifications exist. |
+| **Supplier APIs (CJdropshipping, BigBuy)** | **NOT STARTED (Scheduled Batch 3+)** | Intentionally deferred out of Batch 1 scope; **blocked** by external merchant onboarding and credentials (`CJ_ACCESS_TOKEN`, `BIGBUY_API_KEY`). |
+| **Customer Accounts & Email Delivery** | **NOT DURABLE / EMAIL DISCONNECTED / SOCIAL LOGIN GATED `403`** | Customer accounts, bcrypt hashes, verification codes/lockouts, carts, and orders reside strictly in process-local memory. No SMTP/transactional email provider is connected; `/api/customer/social-login` fails closed (`403`) in production mode pending server-side ID-token verification. |
+| **Firebase (`hardy-handbook-tmn89` / `ai-studio-mevotechsouthafr-...`)** | **Client Health Probe + Zero-Allowlist Rules; Custom Claims NOT Provisioned** | `src/lib/firebase.ts` runs startup health probe only; `firebase-admin` is installed but unused. `firestore.rules` removes all hardcoded emails and requires `request.auth.token.admin == true`, which **fails closed** because Admin custom claims are **not provisioned** (Starter Tier IAM constraint). Container records `DeployRules` (`{}`) success, while independent runtime/offline Java emulator testing has **not** been executed. |
 
 ---
 
-## 2. Implemented and Locally Verified (`2026-12-26`)
+## 2. Implemented and Verified (`2026-12-26`)
 
-- **Clean Dependency Resolution & Tooling Build:** `esbuild ^0.28.0` aligned with `vite@8.3.5`, `npm ci --no-audit --no-fund` clean (`Node v22.24.0`), `npm run lint` (`tsc --noEmit`: `0` errors), and `npm run build` (`vite build`: succeeded).
-- **Automated Test Suite (`npm test`, `NODE_ENV=test`):** **`99/99` passed (`0` failures, `0` skipped)**, including 5 new regression tests in `src/server/batch1FinalGates.test.ts`:
-  - Admin fail-closed auth: missing, deleted, suspended, inactive, demoted, logout, and `revoke-others` tokens + env passcode guard rejecting nonexistent/inactive staff.
-  - Static & policy audit of `firestore.rules`: verifies zero hardcoded email strings remain, custom claim `request.auth.token.admin == true` is required, sensitive admin collections explicitly deny client reads/writes, and cross-customer/privilege fields stay locked.
-  - Atomic webhook idempotency unit & HTTP checks: concurrent duplicate webhook bursts receive `409` instead of executing twice, uncommitted failures (`400`/`409`/exception) execute `release()` cleanly for safe retry, restart volatility is proven with a fresh ledger instance, and `production` rejects `/api/payments/initiate` + `/api/payments/:provider/webhook` with `503`.
-- **Fail-Closed Server Environment, Security Headers & Simulation Gate (`server.ts`, `serverMode.ts`, `securityHeaders.ts`, `security.ts`):** Vite dev middleware restricted to `NODE_ENV === 'development'`; per-request CSP nonces + strict framing defense; simulation endpoints & unverified social-login closed outside explicit `development`/`test` + `ALLOW_DEV_SIMULATION === 'true'`.
+- **Clean CI & Local Verification (`0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` / CI `51980686940` + Local Container):**
+  - `npm test` (`NODE_ENV=test`): **`99/99` passed (`0` failures, `0` skipped)** across 14 registered test files (`batch1FinalGates.test.ts` + all prior Batch 0/1 suites).
+  - `npm run lint` (`tsc --noEmit`): **Passed (`0` errors)**.
+  - `npm run build` (`vite build`): **Succeeded**.
+- **Latest Admin Authorization Corrections (`src/server/api.ts`, `src/server/security.ts`, `src/server/db.ts`, `src/types/index.ts`, `src/server/validation.ts`):**
+  - `requireAdmin()`, `getOptionalAdminFromBearer()`, `verifyAdminToken()`, and `GET /api/admin/auth/status` verify signature/tokenType/JTI **and** query the live staff directory (`db.getStaffMembers()`).
+  - Missing or deleted staff fail closed (`401`) and revoke the token; `suspended` or `inactive` staff fail closed (`403`) and revoke the token (`status` enum widened to `'active' | 'suspended' | 'inactive'`).
+  - Effective permissions always use live `staffMember.role`, never stale JWT `decoded.role`.
+  - `authenticateAdmin()` requires a matching `status === 'active'` record in `this.staff` (no synthetic `'staff_owner_claimed'` / `'staff_env_owner'` fallback logins).
+  - `POST /api/admin/auth/logout` (`revokeAdminToken`), `POST /api/admin/security/revoke-others` (`revokeOtherAdminSessions`), and `updateStaffMember()`/`deleteStaffMember()` (`revokeAdminSessionsForStaff`) revoke active JTIs immediately while preventing self or last-owner lockouts.
+- **Firestore Zero-Email-Allowlist Status (`firestore.rules`):**
+  - All hardcoded admin emails (`blacquebeat@gmail.com`, `admin@mevotech.co.za`, `owner@mevotech.co.za`) removed cleanly.
+  - `isAdmin()` requires `request.auth != null && request.auth.token.admin == true` (admin custom claims are **not provisioned**, failing closed on Starter Tier).
+  - Explicit deny-all client rules on `/admins`, `/webhookEvents`, `/adminSessions`; scoped `/test/connection` and `/settings/store` reads; `email_verified == true` + `hasOnly` field allowlist on `/priceAlerts`.
+  - **Evidence boundary:** Workspace records Firebase RPC `DeployRules` completion (`{}`), whereas independent live runtime rule/custom-claim simulation and offline Java Firestore Emulator tests have **not** been executed (no `java` binary in container).
+- **Webhook `claim()` / `commit()` / `release()` & Production `503` Gate (`src/server/payment/idempotency.ts`, `src/server/api.ts`):**
+  - Webhook handler atomically executes `claim(idempotencyKey)` before order mutations: concurrent in-flight duplicates receive **`409 Conflict`** (`{ inProgress: true, retryable: true }`), committed duplicates receive `200 { duplicate: true }`, and uncommitted failures (`400` currency/amount mismatch hold, `409` invalid transition, `409` uncommitted, or thrown exceptions) call `release()` inside `try/finally` so retries succeed without poisoning keys.
+  - **Process-local scope only:** `WebhookIdempotencyLedger` has `isDurable = false` and protects single-process concurrency only — it does **not** provide cross-instance transactional protection.
+  - Because `webhookIdempotency.isDurable === false`, `POST /api/payments/initiate` and `POST /api/payments/:provider/webhook` enforce `if (isProductionMode() && !webhookIdempotency.isDurable)` and fail closed with **`503 Service Unavailable`** (also logging critical `PAYMENT_BLOCKED_NO_DURABLE_STORE` audit entries on webhook rejection).
 
 ---
 
-## 3. Incomplete & Multi-Instance Risks (Deferred to Batch 2+)
+## 3. Remaining Persistence & Multi-Instance Limitations (Batch 2+)
 
-- **Batch 2 — Durable Transactional Storage & Dropshipping Data Model:**
-  - Replace all process-local `Map` stores in `src/server/db.ts`, JTI stores in `src/server/security.ts`, rate-limit memory stores, and `WebhookIdempotencyLedger` in `src/server/payment/idempotency.ts` with durable persistent storage (recommended: Cloud SQL/PostgreSQL for ACID stock/availability reservations, unique-constraint webhook idempotency keys, orders, and audit logs; plus Redis or DB-backed shared JTI revocation & rate limiting).
-  - Resolve Firebase Starter Tier billing/IAM constraint if Firebase Admin custom claims (`request.auth.token.admin == true`) or Firestore server persistence will be used, or standardize backend auth strictly on API routes + Cloud SQL.
-- **Server-Side OAuth / Firebase ID Token Verification & HttpOnly Cookies:** Wire `verifyIdToken` before re-enabling `/api/customer/social-login` and migrate customer bearer storage from `localStorage` to `HttpOnly; Secure; SameSite` cookies.
-- **Zod Parity on Remaining Catalog/Settings Routes:** Add Zod schemas to admin product/banner/ad/settings mutation handlers currently validated inside `db.ts`.
+1. **Volatile Process-Local Storage:** Server restarts or container redeploys wipe all 19 entity maps in `src/server/db.ts`, `activeAdminSessions`/`revokedAdminJtis`, `WebhookIdempotencyLedger`, and `express-rate-limit` counters.
+2. **No Multi-Instance Safety:** Horizontal scaling (>1 instance) breaks stock reservations (`reserveStock`), webhook idempotency (Instance B misses Instance A's in-memory `claim`/`commit`), JWT `jti` revocation / staff suspension sync, OTP lockout counters, and rate limiting.
+3. **Server-Side Social Login & Session Cookies:** `/api/customer/social-login` stays gated `403` in production mode pending server-side ID token verification; customer bearer token still uses `localStorage` (`mevo_customer_token_v1`).
+4. **Remaining Admin Zod Parity:** `/admin/products*`, `/admin/promotions/banners/:id`, `/admin/ad-offers`, and `/admin/settings` still validate via `db.ts` rather than dedicated Zod route schemas.
 
 ---
 
 ## 4. Blocked by External Credentials, Billing, or Regulatory Sign-Off
 
-1. **GitHub Commit & Live Replacement CI:** `/app/applet` has no `.git` repository; push local Batch 1 security fixes from `8f170b69c882ca85fb46a09f909c3f18d5f1c626` to `https://github.com/kolelas/Mevo-Tech` (`main`) and verify a green replacement GitHub Actions run.
-2. **Firebase Billing / Cloud SQL Provisioning:** Confirm Cloud Billing + IAM (`roles/datastore.user`, `roles/firebaseauth.admin`) on `hardy-handbook-tmn89` **or** provision Cloud SQL PostgreSQL.
-3. **Payment Gateway Merchant Credentials:** Live/sandbox keys & onboarding for PayFast, Paystack, Ozow (Payments vs One API decision), Payflex (closed API spec), and Crypto gateway selection + SARB/FSCA compliance review.
-4. **Supplier & Transactional Email Credentials:** CJdropshipping (`CJ_ACCESS_TOKEN`), BigBuy (`BIGBUY_API_KEY`), and SMTP/transactional email provider (`EMAIL_PROVIDER`, `EMAIL_API_KEY`, `EMAIL_FROM`).
-5. **Legal & Regulatory Sign-Off:** SARS Customs/Import VAT/Incoterms, ICASA Type Approval, NRCS LOA, CPA, ECTA Sec 43, and POPIA Information Officer / Sec 72 cross-border transfer sign-offs.
+1. **Durable Database Provisioning (Batch 2):** Provision Cloud SQL PostgreSQL (recommended for ACID orders, unique-constraint webhook idempotency, and stock locks) or upgrade `hardy-handbook-tmn89` Cloud Billing + IAM (`roles/datastore.user`, `roles/firebaseauth.admin`) for Firestore + Admin custom claims, plus Redis/Memorystore if shared session/rate-limit caching is needed.
+2. **Payment Gateway Merchant Credentials:** Live/sandbox credentials & onboarding for PayFast, Paystack, Ozow, Payflex, and Crypto + SARB/FSCA compliance review.
+3. **International Supplier & Email Credentials:** CJdropshipping (`CJ_ACCESS_TOKEN`), BigBuy (`BIGBUY_API_KEY`), and transactional email API/SMTP (`EMAIL_PROVIDER`, `EMAIL_API_KEY`, `EMAIL_FROM`).
+4. **Regulatory & Compliance Sign-Off:** Qualified human review for SARS customs/VAT, ICASA, NRCS, CPA, ECTA Sec 43, and POPIA Section 72 cross-border supplier transfers.
 
 ---
 
 ## Go-Live Gates (Must All Be Green Before Public Launch)
 
-1. Durable transactional storage deployed across restarts and multi-instance scaling (`webhookIdempotency.isDurable === true`), eliminating volatile loss of orders, stock locks, customer accounts, admin sessions, and webhook keys.
-2. Pushed Batch 1 + Batch 2 commits passing GitHub Actions CI (`npm ci`, `npm test`, `npm run lint`, `npm run build`).
-3. At least one payment provider verified end-to-end against live/sandbox APIs with atomic durable idempotency and verified refund handling.
-4. At least one international supplier adapter connected, verified, and bound to `isPaymentVerifiedForFulfilment()`.
-5. Real transactional email provider live for customer OTPs, receipts, and order notifications.
-6. Qualified human sign-off for SARS, ICASA, NRCS, CPA, ECTA, and POPIA Section 72.
+1. Durable transactional persistence deployed across restarts and multiple instances (`webhookIdempotency.isDurable === true`), eliminating volatile loss of orders, stock locks, customer accounts, admin sessions, and webhook keys.
+2. All Batch 2+ commits pushed and green on GitHub Actions CI (`npm ci`, `npm test`, `npm run lint`, `npm run build`).
+3. At least one payment provider verified end-to-end with durable cross-instance idempotency and verified refund handling.
+4. At least one international supplier adapter connected, verified, and gated by `isPaymentVerifiedForFulfilment()`.
+5. Real transactional email delivery verified for OTP codes, receipts, and notifications.
+6. Qualified human sign-off on SARS, ICASA, NRCS, CPA, ECTA, and POPIA Section 72.
