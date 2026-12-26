@@ -1,7 +1,11 @@
+import dotenv from 'dotenv';
 import express, { type Express, type RequestHandler } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { verifyDatabaseConnection } from './src/db/index.ts';
 import { apiRouter } from './src/server/api';
+import { initDurablePersistence } from './src/server/persistence/seed';
+import { isDurablePersistenceActive } from './src/server/persistence/runtime';
 import { apiRateLimiter } from './src/server/security';
 import {
   createCspNonceMiddleware,
@@ -19,11 +23,22 @@ export interface CreateAppOptions {
   createViteMiddleware?: () => Promise<RequestHandler>;
   /** Set false when mounting API/header tests without frontend asset serving. */
   mountFrontend?: boolean;
+  /** Initialize PostgreSQL durable persistence during app creation. */
+  initDatabase?: boolean;
+  schemaName?: string;
+  startMaintenanceLoop?: boolean;
 }
 
 export async function createApp(
   options: CreateAppOptions = {}
 ): Promise<{ app: Express; servingMode: ServerServingMode | 'none' }> {
+  if (options.initDatabase) {
+    await initDurablePersistence({
+      schemaName: options.schemaName,
+      startMaintenanceLoop: options.startMaintenanceLoop ?? false,
+    });
+  }
+
   const app = express();
   const rootDir = options.rootDir ?? __dirname;
   const nodeEnv = options.nodeEnv ?? process.env.NODE_ENV;
@@ -63,11 +78,18 @@ export async function createApp(
     })
   );
 
-  // Health check
-  app.get('/health', (_req, res) => {
-    res.json({
-      status: 'healthy',
+  // Health check (reports database readiness without leaking connection credentials)
+  app.get('/health', async (_req, res) => {
+    const dbCheck = isDurablePersistenceActive()
+      ? await verifyDatabaseConnection()
+      : { connected: false, error: 'Durable database not initialized' };
+
+    const status = isDurablePersistenceActive() && !dbCheck.connected ? 503 : 200;
+    res.status(status).json({
+      status: status === 200 ? 'healthy' : 'degraded',
       securityHardened: true,
+      persistence: isDurablePersistenceActive() ? 'postgresql' : 'memory_dev_fallback',
+      databaseConnected: dbCheck.connected,
       timestamp: new Date().toISOString(),
     });
   });
@@ -133,12 +155,15 @@ export async function createApp(
 }
 
 export async function startServer() {
+  dotenv.config({ quiet: true });
   const PORT = Number(process.env.PORT) || 3000;
+  // Initialize durable PostgreSQL persistence and fail closed outside dev/test if DB is unconfigured or unreachable
+  const dbStatus = await initDurablePersistence({ startMaintenanceLoop: true });
   const { app, servingMode } = await createApp();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(
-      `Mevo Tech e-commerce server running on http://0.0.0.0:${PORT} (mode: ${servingMode})`
+      `Mevo Tech e-commerce server running on http://0.0.0.0:${PORT} (mode: ${servingMode}, persistence: ${dbStatus.durable ? 'postgresql' : 'dev_memory_fallback'})`
     );
   });
 }

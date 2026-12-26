@@ -1,5 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { db } from './db';
+import { pgStore } from './persistence/postgresStore';
+import { isDurablePersistenceActive } from './persistence/runtime';
 import { getPaymentProvider } from './payment';
 import { calculateCartTotals, generateOrderReference, verifyPaymentAmount } from '../utils/calculations';
 import {
@@ -21,9 +23,12 @@ import {
   isExplicitDevOrTestEnvironment,
   isProductionMode,
   revokeAdminToken,
+  revokeAdminTokenAsync,
   revokeOtherAdminSessions,
+  revokeOtherAdminSessionsAsync,
   sanitizeCustomerProfileUpdates,
   verifyAdminToken,
+  verifyAdminTokenAsync,
   verifyCustomerToken,
 } from './security';
 import {
@@ -65,10 +70,14 @@ import {
   verifyEmailSchema,
 } from './validation';
 import {
+  isLivePaymentGatewayVerified,
   isOrderAlreadyPaid,
+  postgresWebhookIdempotency,
   verifyCurrencyMatch,
   webhookIdempotency,
 } from './payment/idempotency';
+
+const usePg = (): boolean => isDurablePersistenceActive();
 
 function sendInternalError(res: Response, context: string, error: unknown): Response {
   const detail = error instanceof Error ? error.message : 'Unexpected server error';
@@ -84,55 +93,69 @@ export interface AdminRequest extends Request {
 }
 
 function requireAdmin(allowedRoles?: StaffRole[]) {
-  return (req: AdminRequest, res: Response, next: NextFunction) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({
-        success: false,
-        error: 'Administrator authentication required. Please sign in to the Admin Control Centre.',
-      });
-    }
+  return async (req: AdminRequest, res: Response, next: NextFunction) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return res.status(401).json({
+          success: false,
+          error: 'Administrator authentication required. Please sign in to the Admin Control Centre.',
+        });
+      }
 
-    const token = authHeader.substring(7).trim();
-    const decoded = verifyAdminToken(token);
-    if (!decoded) {
-      return res.status(401).json({
-        success: false,
-        error: 'Your administrator session has expired or was signed out. Please sign in again.',
-      });
-    }
+      const token = authHeader.substring(7).trim();
+      const durable = usePg();
+      const decoded = durable ? await verifyAdminTokenAsync(token) : verifyAdminToken(token);
+      if (!decoded) {
+        return res.status(401).json({
+          success: false,
+          error: 'Your administrator session has expired or was signed out. Please sign in again.',
+        });
+      }
 
-    const staffMember = db.getStaffMembers().find((s) => s.id === decoded.staffId);
-    if (!staffMember) {
-      revokeAdminToken(decoded.jti);
-      return res.status(401).json({
-        success: false,
-        error: 'Administrator authorization denied: staff record not found or deleted.',
-      });
-    }
-    if (staffMember.status !== 'active') {
-      revokeAdminToken(decoded.jti);
-      return res.status(403).json({
-        success: false,
-        error: 'Administrator authorization denied: this staff account is suspended or inactive.',
-      });
-    }
+      const staffList = durable ? await pgStore.getStaffMembers() : db.getStaffMembers();
+      const staffMember = staffList.find((s) => s.id === decoded.staffId);
+      if (!staffMember) {
+        if (durable) {
+          await revokeAdminTokenAsync(decoded.jti, 'staff_not_found');
+        } else {
+          revokeAdminToken(decoded.jti);
+        }
+        return res.status(401).json({
+          success: false,
+          error: 'Administrator authorization denied: staff record not found or deleted.',
+        });
+      }
+      if (staffMember.status !== 'active') {
+        if (durable) {
+          await revokeAdminTokenAsync(decoded.jti, 'staff_inactive');
+        } else {
+          revokeAdminToken(decoded.jti);
+        }
+        return res.status(403).json({
+          success: false,
+          error: 'Administrator authorization denied: this staff account is suspended or inactive.',
+        });
+      }
 
-    const effectiveRole: StaffRole = staffMember.role;
-    if (allowedRoles && allowedRoles.length > 0 && !allowedRoles.includes(effectiveRole)) {
-      return res.status(403).json({
-        success: false,
-        error: `Access denied: Role "${effectiveRole}" is not authorized for this operation.`,
-      });
-    }
+      const effectiveRole: StaffRole = staffMember.role;
+      if (allowedRoles && allowedRoles.length > 0 && !allowedRoles.includes(effectiveRole)) {
+        return res.status(403).json({
+          success: false,
+          error: `Access denied: Role "${effectiveRole}" is not authorized for this operation.`,
+        });
+      }
 
-    req.admin = {
-      ...decoded,
-      role: effectiveRole,
-      name: staffMember.name,
-      email: staffMember.email,
-    };
-    next();
+      req.admin = {
+        ...decoded,
+        role: effectiveRole,
+        name: staffMember.name,
+        email: staffMember.email,
+      };
+      next();
+    } catch (error: unknown) {
+      sendInternalError(res, 'requireAdmin', error);
+    }
   };
 }
 
@@ -173,14 +196,22 @@ function getRequesterContext(req: Request): {
   };
 }
 
-function getOptionalAdminFromBearer(req: Request): AdminJwtPayload | null {
+async function getOptionalAdminFromBearer(req: Request): Promise<AdminJwtPayload | null> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  const decoded = verifyAdminToken(authHeader.substring(7).trim());
+  const token = authHeader.substring(7).trim();
+  const durable = usePg();
+  const decoded = durable ? await verifyAdminTokenAsync(token) : verifyAdminToken(token);
   if (!decoded) return null;
-  const staffMember = db.getStaffMembers().find((s) => s.id === decoded.staffId);
+
+  const staffList = durable ? await pgStore.getStaffMembers() : db.getStaffMembers();
+  const staffMember = staffList.find((s) => s.id === decoded.staffId);
   if (!staffMember || staffMember.status !== 'active') {
-    revokeAdminToken(decoded.jti);
+    if (durable) {
+      await revokeAdminTokenAsync(decoded.jti, 'staff_missing_or_inactive');
+    } else {
+      revokeAdminToken(decoded.jti);
+    }
     return null;
   }
   return {
@@ -212,14 +243,12 @@ function verifyCustomerOwnership(req: Request, targetCustomerId?: string, target
 
 const VALID_PAYMENT_PROVIDERS = new Set<PaymentProvider>(['payfast', 'paystack', 'ozow', 'payflex', 'crypto']);
 
-
 // ---- Public Products & Catalogue ----
 
-apiRouter.get('/products', (req: Request, res: Response) => {
+apiRouter.get('/products', async (req: Request, res: Response) => {
   try {
     const { category, search, minPrice, maxPrice, brand, sort } = req.query;
-
-    const products = db.getProducts({
+    const filters = {
       category: category as string,
       search: search as string,
       brand: brand as string,
@@ -227,17 +256,18 @@ apiRouter.get('/products', (req: Request, res: Response) => {
       maxPriceCents: maxPrice ? Number(maxPrice) : undefined,
       sort: sort as 'price_asc' | 'price_desc' | 'newest',
       onlyActive: true,
-    });
+    };
 
+    const products = usePg() ? await pgStore.getProducts(filters) : db.getProducts(filters);
     res.json({ success: true, count: products.length, products });
   } catch (error: unknown) {
     sendInternalError(res, 'GET /products', error);
   }
 });
 
-apiRouter.get('/products/:slug', (req: Request, res: Response) => {
+apiRouter.get('/products/:slug', async (req: Request, res: Response) => {
   try {
-    const product = db.getProductBySlug(req.params.slug);
+    const product = usePg() ? await pgStore.getProductBySlug(req.params.slug) : db.getProductBySlug(req.params.slug);
     if (!product) {
       return res.status(404).json({ success: false, error: 'Product not found' });
     }
@@ -249,19 +279,20 @@ apiRouter.get('/products/:slug', (req: Request, res: Response) => {
 
 // ---- Cart Validation ----
 
-apiRouter.post('/cart/validate', (req: Request, res: Response) => {
+apiRouter.post('/cart/validate', async (req: Request, res: Response) => {
   try {
     const parsed = cartValidateSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
     const { items, discountCode, shippingMethodId } = parsed.data;
+    const durable = usePg();
 
     const validatedItems = [];
     let hasStockIssue = false;
 
     for (const item of items) {
-      const product = db.getProductById(item.productId);
+      const product = durable ? await pgStore.getProductById(item.productId) : db.getProductById(item.productId);
       if (!product || !product.isActive) {
         hasStockIssue = true;
         continue;
@@ -299,10 +330,14 @@ apiRouter.post('/cart/validate', (req: Request, res: Response) => {
       });
     }
 
-    const coupon = discountCode ? db.getCoupon(discountCode) : null;
-    const shippingMethods = db.getShippingMethods();
+    const coupon = discountCode
+      ? durable
+        ? await pgStore.getCoupon(discountCode)
+        : db.getCoupon(discountCode)
+      : null;
+    const shippingMethods = durable ? await pgStore.getShippingMethods() : db.getShippingMethods();
     const selectedShipping = shippingMethods.find((s) => s.id === shippingMethodId) || shippingMethods[0];
-    const settings = db.getSettings();
+    const settings = durable ? await pgStore.getSettings() : db.getSettings();
 
     const totals = calculateCartTotals({
       items: validatedItems.map((i) => ({ priceCents: i.priceCents, quantity: i.quantity })),
@@ -326,13 +361,14 @@ apiRouter.post('/cart/validate', (req: Request, res: Response) => {
 
 // ---- Abandoned Cart Tracking & Recovery API ----
 
-apiRouter.post('/cart/sync', apiRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/cart/sync', apiRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = cartSyncSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
     const ctx = getRequesterContext(req);
+    const durable = usePg();
     const {
       sessionId: bodySessionId,
       items,
@@ -348,7 +384,6 @@ apiRouter.post('/cart/sync', apiRateLimiter, (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'sessionId is required to sync cart' });
     }
 
-    // Only bind customerId if requester owns that customer account
     let verifiedCustomerId: string | undefined;
     if (requestedCustomerId) {
       if (!verifyCustomerOwnership(req, requestedCustomerId, customerEmail || undefined)) {
@@ -362,10 +397,11 @@ apiRouter.post('/cart/sync', apiRateLimiter, (req: Request, res: Response) => {
       verifiedCustomerId = ctx.authenticatedCustomerId;
     }
 
-    // Reject unauthenticated callers trying to attach a cart to a registered victim's email
     let verifiedEmail: string | undefined = ctx.authenticatedEmail;
     if (!verifiedEmail && customerEmail) {
-      const existingOwner = db.getCustomerByEmail(customerEmail);
+      const existingOwner = durable
+        ? await pgStore.getCustomerByEmail(customerEmail)
+        : db.getCustomerByEmail(customerEmail);
       if (existingOwner) {
         return res.status(403).json({
           success: false,
@@ -375,7 +411,7 @@ apiRouter.post('/cart/sync', apiRateLimiter, (req: Request, res: Response) => {
       verifiedEmail = customerEmail;
     }
 
-    const result = db.syncCartSession({
+    const syncParams = {
       sessionId,
       items,
       discountCode: discountCode || undefined,
@@ -383,8 +419,9 @@ apiRouter.post('/cart/sync', apiRateLimiter, (req: Request, res: Response) => {
       customerEmail: verifiedEmail,
       customerName,
       customerPhone,
-    });
+    };
 
+    const result = durable ? await pgStore.syncCartSession(syncParams) : db.syncCartSession(syncParams);
     res.json(result);
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Invalid cart sync payload';
@@ -392,13 +429,14 @@ apiRouter.post('/cart/sync', apiRateLimiter, (req: Request, res: Response) => {
   }
 });
 
-apiRouter.post('/cart/abandon', apiRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/cart/abandon', apiRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = cartAbandonSchema.safeParse(req.body || {});
     if (!parsed.success) {
       return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
     const ctx = getRequesterContext(req);
+    const durable = usePg();
     const { sessionId: bodySessionId, customerId: requestedCustomerId, customerEmail, reason } = parsed.data;
     const sessionId = (bodySessionId && bodySessionId.trim()) || ctx.sessionId;
 
@@ -411,7 +449,9 @@ apiRouter.post('/cart/abandon', apiRateLimiter, (req: Request, res: Response) =>
 
     let verifiedEmail: string | undefined = ctx.authenticatedEmail;
     if (!verifiedEmail && customerEmail) {
-      const existingOwner = db.getCustomerByEmail(customerEmail);
+      const existingOwner = durable
+        ? await pgStore.getCustomerByEmail(customerEmail)
+        : db.getCustomerByEmail(customerEmail);
       if (existingOwner) {
         return res.status(403).json({
           success: false,
@@ -426,12 +466,16 @@ apiRouter.post('/cart/abandon', apiRateLimiter, (req: Request, res: Response) =>
       return res.status(400).json({ success: false, error: 'sessionId or customer identity is required' });
     }
 
-    const result = db.markCartAbandonedNow({
+    const abandonParams = {
       sessionId,
       customerId: verifiedCustomerId,
       customerEmail: verifiedEmail,
       reason,
-    });
+    };
+
+    const result = durable
+      ? await pgStore.markCartAbandonedNow(abandonParams)
+      : db.markCartAbandonedNow(abandonParams);
 
     res.json({ success: true, captured: result.success, cart: result.cart });
   } catch (error: unknown) {
@@ -439,14 +483,13 @@ apiRouter.post('/cart/abandon', apiRateLimiter, (req: Request, res: Response) =>
   }
 });
 
-apiRouter.get('/cart/abandoned', apiRateLimiter, (req: Request, res: Response) => {
+apiRouter.get('/cart/abandoned', apiRateLimiter, async (req: Request, res: Response) => {
   try {
     const ctx = getRequesterContext(req);
     const queryCustomerId = typeof req.query.customerId === 'string' ? req.query.customerId.trim() : undefined;
     const queryEmail = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : undefined;
     const includeActive = req.query.includeActive === 'true';
 
-    // Reject attempts to query another customer's abandoned carts explicitly
     if ((queryCustomerId || queryEmail) && !verifyCustomerOwnership(req, queryCustomerId, queryEmail)) {
       return res.status(403).json({
         success: false,
@@ -462,12 +505,10 @@ apiRouter.get('/cart/abandoned', apiRateLimiter, (req: Request, res: Response) =
       return res.json({ success: true, count: 0, carts: [] });
     }
 
-    const carts = db.getAbandonedCartsForOwner({
-      customerId,
-      email,
-      sessionId,
-      includeActive,
-    });
+    const queryParams = { customerId, email, sessionId, includeActive };
+    const carts = usePg()
+      ? await pgStore.getAbandonedCartsForOwner(queryParams)
+      : db.getAbandonedCartsForOwner(queryParams);
 
     res.json({ success: true, count: carts.length, carts });
   } catch (error: unknown) {
@@ -475,9 +516,11 @@ apiRouter.get('/cart/abandoned', apiRateLimiter, (req: Request, res: Response) =
   }
 });
 
-apiRouter.get('/cart/recover/:token', apiRateLimiter, (req: Request, res: Response) => {
+apiRouter.get('/cart/recover/:token', apiRateLimiter, async (req: Request, res: Response) => {
   try {
-    const result = db.getAbandonedCartByRecoveryToken(req.params.token);
+    const result = usePg()
+      ? await pgStore.getAbandonedCartByRecoveryToken(req.params.token)
+      : db.getAbandonedCartByRecoveryToken(req.params.token);
     if (!result.success || !result.data) {
       const msg = result.error || 'Recovery token invalid';
       const statusCode = msg.includes('expired') || msg.includes('already completed') ? 410 : 404;
@@ -490,7 +533,7 @@ apiRouter.get('/cart/recover/:token', apiRateLimiter, (req: Request, res: Respon
   }
 });
 
-apiRouter.post('/cart/abandoned/:id/remind', emailFormRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/cart/abandoned/:id/remind', emailFormRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = cartReminderSchema.safeParse(req.body || {});
     if (!parsed.success) {
@@ -499,13 +542,15 @@ apiRouter.post('/cart/abandoned/:id/remind', emailFormRateLimiter, (req: Request
     const ctx = getRequesterContext(req);
     const { overrideEmail } = parsed.data;
 
-    const result = db.sendRecoveryReminder({
+    const params = {
       cartId: req.params.id,
       authenticatedCustomerId: ctx.authenticatedCustomerId,
       authenticatedEmail: ctx.authenticatedEmail,
       sessionId: ctx.sessionId,
       overrideEmail,
-    });
+    };
+
+    const result = usePg() ? await pgStore.sendRecoveryReminder(params) : db.sendRecoveryReminder(params);
 
     if (!result.success) {
       return res.status(result.statusCode || 400).json({ success: false, error: result.error });
@@ -522,15 +567,16 @@ apiRouter.post('/cart/abandoned/:id/remind', emailFormRateLimiter, (req: Request
   }
 });
 
-apiRouter.delete('/cart/abandoned/:id', apiRateLimiter, (req: Request, res: Response) => {
+apiRouter.delete('/cart/abandoned/:id', apiRateLimiter, async (req: Request, res: Response) => {
   try {
     const ctx = getRequesterContext(req);
-    const result = db.dismissAbandonedCart({
+    const params = {
       cartId: req.params.id,
       authenticatedCustomerId: ctx.authenticatedCustomerId,
       authenticatedEmail: ctx.authenticatedEmail,
       sessionId: ctx.sessionId,
-    });
+    };
+    const result = usePg() ? await pgStore.dismissAbandonedCart(params) : db.dismissAbandonedCart(params);
 
     if (!result.success) {
       return res.status(result.statusCode || 400).json({ success: false, error: result.error });
@@ -544,7 +590,7 @@ apiRouter.delete('/cart/abandoned/:id', apiRateLimiter, (req: Request, res: Resp
 
 // ---- Checkout & Stock Reservation ----
 
-apiRouter.post('/checkout/reserve', checkoutRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/checkout/reserve', checkoutRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = reserveStockSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -552,7 +598,9 @@ apiRouter.post('/checkout/reserve', checkoutRateLimiter, (req: Request, res: Res
     }
     const { items, sessionId } = parsed.data;
 
-    const reservation = db.reserveStock({ items, sessionId });
+    const reservation = usePg()
+      ? await pgStore.reserveStock({ items, sessionId })
+      : db.reserveStock({ items, sessionId });
     if (!reservation.success) {
       return res.status(409).json({ success: false, error: reservation.error });
     }
@@ -563,13 +611,14 @@ apiRouter.post('/checkout/reserve', checkoutRateLimiter, (req: Request, res: Res
   }
 });
 
-apiRouter.post('/checkout/create-order', checkoutRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/checkout/create-order', checkoutRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = createOrderSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
     const { items, shippingAddress, shippingMethodId, paymentMethod, discountCode, sessionId } = parsed.data;
+    const durable = usePg();
 
     // Derive customer identity strictly from verified Bearer JWT (never trust req.body.customerId)
     const ctx = getRequesterContext(req);
@@ -581,7 +630,7 @@ apiRouter.post('/checkout/create-order', checkoutRateLimiter, (req: Request, res
       });
     }
 
-    const customerAccount = db.getCustomerById(customerId);
+    const customerAccount = durable ? await pgStore.getCustomerById(customerId) : db.getCustomerById(customerId);
     if (!customerAccount) {
       return res.status(401).json({
         success: false,
@@ -589,7 +638,6 @@ apiRouter.post('/checkout/create-order', checkoutRateLimiter, (req: Request, res
       });
     }
 
-    // Require verified email
     if (customerAccount.emailVerified === false) {
       return res.status(403).json({
         success: false,
@@ -597,44 +645,48 @@ apiRouter.post('/checkout/create-order', checkoutRateLimiter, (req: Request, res
       });
     }
 
-    // Enforce Commercial Account Access Rules: Check if customer is restricted or blocked
     if (customerAccount.status === 'blocked') {
-      db.recordAuditLog({
+      const log = {
         actor: customerAccount.email,
         role: 'customer',
         action: 'PAYMENT_BLOCKED_ATTEMPT',
         targetType: 'PAYMENT',
         targetId: customerAccount.id,
-        category: 'payment_failure',
-        severity: 'critical',
+        category: 'payment_failure' as const,
+        severity: 'critical' as const,
         details: `Blocked account ${customerAccount.email} attempted order creation. Action halted by security policy.`,
-      });
+      };
+      if (durable) await pgStore.recordAuditLog(log);
+      else db.recordAuditLog(log);
+
       return res.status(403).json({
         success: false,
         error: 'Your customer account has been suspended by administration. Order creation is blocked.',
       });
     }
     if (customerAccount.status === 'restricted') {
-      db.recordAuditLog({
+      const log = {
         actor: customerAccount.email,
         role: 'customer',
         action: 'PAYMENT_RESTRICTED_ATTEMPT',
         targetType: 'PAYMENT',
         targetId: customerAccount.id,
-        category: 'payment_failure',
-        severity: 'warning',
+        category: 'payment_failure' as const,
+        severity: 'warning' as const,
         details: `Restricted account ${customerAccount.email} attempted checkout. Order creation denied. Policy reason: ${customerAccount.restrictionReason || 'Verification hold'}`,
-      });
+      };
+      if (durable) await pgStore.recordAuditLog(log);
+      else db.recordAuditLog(log);
+
       return res.status(403).json({
         success: false,
         error: `Your account is currently restricted from placing new orders. Reason: ${customerAccount.restrictionReason || 'Administrative verification required. Contact support@mevotech.co.za.'}`,
       });
     }
 
-    // 1. Server recalculates prices and creates authoritative snapshots
     const itemSnapshots: OrderItemSnapshot[] = [];
     for (const item of items) {
-      const product = db.getProductById(item.productId);
+      const product = durable ? await pgStore.getProductById(item.productId) : db.getProductById(item.productId);
       if (!product || !product.isActive) {
         return res.status(400).json({ success: false, error: `Product unavailable: ${item.productId}` });
       }
@@ -651,7 +703,7 @@ apiRouter.post('/checkout/create-order', checkoutRateLimiter, (req: Request, res
       }
 
       const totalItemCents = unitPriceCents * item.quantity;
-      const taxCents = Math.round(totalItemCents - totalItemCents / 1.15); // 15% VAT
+      const taxCents = Math.round(totalItemCents - totalItemCents / 1.15);
 
       itemSnapshots.push({
         productId: product.id,
@@ -667,10 +719,14 @@ apiRouter.post('/checkout/create-order', checkoutRateLimiter, (req: Request, res
       });
     }
 
-    const coupon = discountCode ? db.getCoupon(discountCode) : null;
-    const shippingMethods = db.getShippingMethods();
+    const coupon = discountCode
+      ? durable
+        ? await pgStore.getCoupon(discountCode)
+        : db.getCoupon(discountCode)
+      : null;
+    const shippingMethods = durable ? await pgStore.getShippingMethods() : db.getShippingMethods();
     const shippingMethod = shippingMethods.find((s) => s.id === shippingMethodId) || shippingMethods[0];
-    const settings = db.getSettings();
+    const settings = durable ? await pgStore.getSettings() : db.getSettings();
 
     const totals = calculateCartTotals({
       items: itemSnapshots.map((i) => ({ priceCents: i.unitPriceCents, quantity: i.quantity })),
@@ -682,23 +738,8 @@ apiRouter.post('/checkout/create-order', checkoutRateLimiter, (req: Request, res
     const reference = generateOrderReference();
     const now = new Date().toISOString();
 
-    // 2. Reserve stock linked directly to this order reference
-    const reservation = db.reserveStock({
-      items: itemSnapshots.map((i) => ({
-        productId: i.productId,
-        variantId: i.variantId,
-        quantity: i.quantity,
-      })),
-      sessionId: sessionId || reference,
-      orderReference: reference,
-    });
-
-    if (!reservation.success) {
-      return res.status(409).json({ success: false, error: reservation.error });
-    }
-
     const order: Order = {
-      id: `ord_${Date.now()}`,
+      id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       reference,
       customerId: customerId || undefined,
       customerEmail: shippingAddress.email,
@@ -728,8 +769,34 @@ apiRouter.post('/checkout/create-order', checkoutRateLimiter, (req: Request, res
       updatedAt: now,
     };
 
-    db.createOrder(order, sessionId);
+    const reserveItems = itemSnapshots.map((i) => ({
+      productId: i.productId,
+      variantId: i.variantId,
+      quantity: i.quantity,
+    }));
 
+    if (durable) {
+      const txResult = await pgStore.createOrderWithReservationTx({
+        order,
+        reserveItems,
+        sessionId,
+      });
+      if (!txResult.success || !txResult.order) {
+        return res.status(409).json({ success: false, error: txResult.error || 'Insufficient stock to reserve order.' });
+      }
+      return res.json({ success: true, order: txResult.order });
+    }
+
+    const reservation = db.reserveStock({
+      items: reserveItems,
+      sessionId: sessionId || reference,
+      orderReference: reference,
+    });
+    if (!reservation.success) {
+      return res.status(409).json({ success: false, error: reservation.error });
+    }
+
+    db.createOrder(order, sessionId);
     res.json({ success: true, order });
   } catch (error: unknown) {
     sendInternalError(res, 'POST /checkout/create-order', error);
@@ -740,11 +807,20 @@ apiRouter.post('/checkout/create-order', checkoutRateLimiter, (req: Request, res
 
 apiRouter.post('/payments/initiate', checkoutRateLimiter, async (req: Request, res: Response) => {
   try {
-    if (isProductionMode() && !webhookIdempotency.isDurable) {
+    const durable = usePg();
+    const rawProviderId =
+      typeof req.body?.providerId === 'string' && VALID_PAYMENT_PROVIDERS.has(req.body.providerId as PaymentProvider)
+        ? (req.body.providerId as PaymentProvider)
+        : undefined;
+
+    if (
+      isProductionMode() &&
+      (!durable || !postgresWebhookIdempotency.isDurable || !isLivePaymentGatewayVerified(rawProviderId))
+    ) {
       return res.status(503).json({
         success: false,
         error:
-          'Live payment processing is disabled until a durable webhook idempotency store and persistent order ledger are provisioned.',
+          'Live payment processing is disabled until a durable webhook idempotency store, persistent order ledger, and verified live gateway credentials are active.',
       });
     }
 
@@ -753,13 +829,13 @@ apiRouter.post('/payments/initiate', checkoutRateLimiter, async (req: Request, r
       return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
     const { orderReference, providerId } = parsed.data;
-    const order = db.getOrderByReference(orderReference);
+    const order = durable ? await pgStore.getOrderByReference(orderReference) : db.getOrderByReference(orderReference);
 
     if (!order) {
       return res.status(404).json({ success: false, error: 'Order not found' });
     }
 
-    const admin = getOptionalAdminFromBearer(req);
+    const admin = await getOptionalAdminFromBearer(req);
     const ctx = getRequesterContext(req);
     if (!admin && !ctx.authenticatedCustomerId) {
       return res.status(401).json({ success: false, error: 'Authentication required to initiate payment.' });
@@ -792,7 +868,11 @@ apiRouter.post('/payments/initiate', checkoutRateLimiter, async (req: Request, r
       updatedAt: new Date().toISOString(),
     };
 
-    db.addPaymentAttempt(order.reference, paymentAttempt);
+    if (durable) {
+      await pgStore.addPaymentAttempt(order.reference, paymentAttempt);
+    } else {
+      db.addPaymentAttempt(order.reference, paymentAttempt);
+    }
 
     const result = await provider.initiatePayment({
       order,
@@ -822,21 +902,29 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
       return res.status(400).json({ success: false, error: 'Unsupported payment provider.' });
     }
 
-    if (isProductionMode() && !webhookIdempotency.isDurable) {
-      db.recordAuditLog({
+    const durable = usePg();
+
+    if (
+      isProductionMode() &&
+      (!durable || !postgresWebhookIdempotency.isDurable || !isLivePaymentGatewayVerified(providerId))
+    ) {
+      const blockedLog = {
         actor: `${providerId.toUpperCase()} Webhook`,
         role: 'system',
         action: 'PAYMENT_BLOCKED_NO_DURABLE_STORE',
         targetType: 'PAYMENT',
         targetId: providerId,
-        category: 'payment_failure',
-        severity: 'critical',
-        details: `Rejected live webhook for ${providerId}: durable idempotency store is not provisioned in current environment.`,
-      });
+        category: 'payment_failure' as const,
+        severity: 'critical' as const,
+        details: `Rejected live webhook for ${providerId}: durable idempotency store or verified live gateway configuration is not active.`,
+      };
+      if (durable) await pgStore.recordAuditLog(blockedLog);
+      else db.recordAuditLog(blockedLog);
+
       return res.status(503).json({
         success: false,
         error:
-          'Live payment webhook processing is disabled until a durable webhook idempotency store is provisioned.',
+          'Live payment webhook processing is disabled until durable persistence and verified live gateway credentials are active.',
       });
     }
 
@@ -849,40 +937,48 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
     );
 
     if (!verification.isValid || !verification.signatureVerified) {
-      db.recordAuditLog({
+      const sigLog = {
         actor: `${providerId.toUpperCase()} Webhook`,
         role: 'system',
         action: 'PAYMENT_SIGNATURE_TAMPERED',
         targetType: 'PAYMENT',
         targetId: providerId,
-        category: 'payment_failure',
-        severity: 'critical',
+        category: 'payment_failure' as const,
+        severity: 'critical' as const,
         details: `Rejected webhook for ${providerId}: ${verification.error || 'Invalid signature or untrusted payload.'}`,
-      });
+      };
+      if (durable) await pgStore.recordAuditLog(sigLog);
+      else db.recordAuditLog(sigLog);
+
       return res.status(400).json({
         success: false,
         error: verification.error || 'Invalid signature or untrusted payload',
       });
     }
 
-    const order = db.getOrderByReference(verification.orderReference);
+    const order = durable
+      ? await pgStore.getOrderByReference(verification.orderReference)
+      : db.getOrderByReference(verification.orderReference);
     if (!order) {
       return res.status(404).json({ success: false, error: 'Order not found' });
     }
 
-    // Atomically claim event BEFORE applying any payment or order state mutation
-    const idempotencyKey = webhookIdempotency.buildKey({
+    const idempotencyKey = (durable ? postgresWebhookIdempotency : webhookIdempotency).buildKey({
       provider: providerId,
       providerTransactionId: verification.providerTransactionId,
       status: verification.status,
       orderReference: order.reference,
     });
-    const claim = webhookIdempotency.claim(idempotencyKey, {
+    const claimMeta = {
       provider: providerId,
       orderReference: order.reference,
       providerTransactionId: verification.providerTransactionId,
       outcomeStatus: verification.status,
-    });
+    };
+    const claim = durable
+      ? await postgresWebhookIdempotency.claimAsync(idempotencyKey, claimMeta)
+      : webhookIdempotency.claim(idempotencyKey, claimMeta);
+
     if (!claim.acquired) {
       if (claim.reason === 'DUPLICATE_PROCESSED') {
         return res.status(200).json({ success: true, duplicate: true, message: 'Duplicate webhook acknowledged.' });
@@ -897,28 +993,34 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
 
     let committed = false;
     try {
-      // Verify currency match before accepting payment confirmation
       if (!verifyCurrencyMatch(order.currency, verification.currency)) {
-        db.recordAuditLog({
+        const currencyNote = `Payment currency mismatch! Expected ${order.currency}, received ${verification.currency}. Txn ${verification.providerTransactionId}`;
+        const currencyAudit = {
           actor: `${providerId.toUpperCase()} Webhook`,
           role: 'system',
           action: 'PAYMENT_CURRENCY_MISMATCH',
           targetType: 'PAYMENT',
           targetId: order.reference,
-          category: 'payment_failure',
-          severity: 'critical',
+          category: 'payment_failure' as const,
+          severity: 'critical' as const,
           details: `Currency mismatch for ${order.reference}! Expected ${order.currency}, received ${verification.currency}`,
-        });
-        db.updateOrderStatus(
-          order.reference,
-          'FULFILMENT_ON_HOLD',
-          `Payment currency mismatch! Expected ${order.currency}, received ${verification.currency}. Txn ${verification.providerTransactionId}`,
-          `${providerId.toUpperCase()} Webhook`
-        );
+        };
+
+        if (durable) {
+          await pgStore.processWebhookTransitionTx({
+            reference: order.reference,
+            nextStatus: 'FULFILMENT_ON_HOLD',
+            note: currencyNote,
+            updatedBy: `${providerId.toUpperCase()} Webhook`,
+            auditLog: currencyAudit,
+          });
+        } else {
+          db.recordAuditLog(currencyAudit);
+          db.updateOrderStatus(order.reference, 'FULFILMENT_ON_HOLD', currencyNote, `${providerId.toUpperCase()} Webhook`);
+        }
         return res.status(400).json({ success: false, error: 'Payment currency mismatch' });
       }
 
-      // Verify amount match in integer cents
       const amountCheck = verifyPaymentAmount({
         expectedCents: order.totalCents,
         receivedCents: verification.amountCents,
@@ -926,27 +1028,36 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
 
       if (verification.status === 'SUCCESSFUL') {
         if (!amountCheck.isValid) {
-          db.recordAuditLog({
+          const amountNote = `Payment amount mismatch! Expected R ${(order.totalCents / 100).toFixed(2)}, received R ${(verification.amountCents / 100).toFixed(2)}. Transaction ${verification.providerTransactionId}`;
+          const amountAudit = {
             actor: `${providerId.toUpperCase()} Webhook`,
             role: 'system',
             action: 'PAYMENT_AMOUNT_MISMATCH',
             targetType: 'PAYMENT',
             targetId: order.reference,
-            category: 'payment_failure',
-            severity: 'critical',
+            category: 'payment_failure' as const,
+            severity: 'critical' as const,
             details: `Amount mismatch detected for ${order.reference}! Expected R ${(order.totalCents / 100).toFixed(2)}, received R ${(verification.amountCents / 100).toFixed(2)}`,
-          });
-          db.updateOrderStatus(
-            order.reference,
-            'FULFILMENT_ON_HOLD',
-            `Payment amount mismatch! Expected R ${(order.totalCents / 100).toFixed(2)}, received R ${(verification.amountCents / 100).toFixed(2)}. Transaction ${verification.providerTransactionId}`,
-            `${providerId.toUpperCase()} Webhook`
-          );
+          };
+          if (durable) {
+            await pgStore.processWebhookTransitionTx({
+              reference: order.reference,
+              nextStatus: 'FULFILMENT_ON_HOLD',
+              note: amountNote,
+              updatedBy: `${providerId.toUpperCase()} Webhook`,
+              auditLog: amountAudit,
+            });
+          } else {
+            db.recordAuditLog(amountAudit);
+            db.updateOrderStatus(order.reference, 'FULFILMENT_ON_HOLD', amountNote, `${providerId.toUpperCase()} Webhook`);
+          }
           return res.status(400).json({ success: false, error: 'Payment amount mismatch' });
         }
 
         if (isOrderAlreadyPaid(order)) {
-          committed = webhookIdempotency.commit(idempotencyKey, claim.claimToken);
+          committed = durable
+            ? await postgresWebhookIdempotency.commitAsync(idempotencyKey, claim.claimToken)
+            : webhookIdempotency.commit(idempotencyKey, claim.claimToken);
           return res.status(200).json({
             success: true,
             duplicate: true,
@@ -955,17 +1066,7 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
         }
 
         const now = new Date().toISOString();
-        const transition = db.updateOrderStatus(
-          order.reference,
-          'PAID',
-          `Payment verified via ${provider.name}. Gateway Trans ID: ${verification.providerTransactionId}`,
-          `${providerId.toUpperCase()} Webhook`
-        );
-        if (!transition.success) {
-          return res.status(409).json({ success: false, error: transition.error });
-        }
-
-        db.addPaymentAttempt(order.reference, {
+        const attempt: PaymentAttempt = {
           id: `att_wh_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
           orderReference: order.reference,
           provider: providerId,
@@ -976,23 +1077,36 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
           rawPayload: verification.rawPayload,
           createdAt: now,
           updatedAt: now,
-        });
+        };
 
-        committed = webhookIdempotency.commit(idempotencyKey, claim.claimToken);
-      } else if (verification.status === 'FAILED') {
-        const now = new Date().toISOString();
-        if (!isOrderAlreadyPaid(order)) {
+        if (durable) {
+          const transition = await pgStore.processWebhookTransitionTx({
+            reference: order.reference,
+            nextStatus: 'PAID',
+            note: `Payment verified via ${provider.name}. Gateway Trans ID: ${verification.providerTransactionId}`,
+            updatedBy: `${providerId.toUpperCase()} Webhook`,
+            paymentAttempt: attempt,
+          });
+          if (!transition.success) {
+            return res.status(409).json({ success: false, error: transition.error });
+          }
+          committed = await postgresWebhookIdempotency.commitAsync(idempotencyKey, claim.claimToken);
+        } else {
           const transition = db.updateOrderStatus(
             order.reference,
-            'PAYMENT_FAILED',
-            `Payment attempt failed on ${provider.name}. Transaction ID: ${verification.providerTransactionId}`,
+            'PAID',
+            `Payment verified via ${provider.name}. Gateway Trans ID: ${verification.providerTransactionId}`,
             `${providerId.toUpperCase()} Webhook`
           );
           if (!transition.success) {
             return res.status(409).json({ success: false, error: transition.error });
           }
+          db.addPaymentAttempt(order.reference, attempt);
+          committed = webhookIdempotency.commit(idempotencyKey, claim.claimToken);
         }
-        db.addPaymentAttempt(order.reference, {
+      } else if (verification.status === 'FAILED') {
+        const now = new Date().toISOString();
+        const attempt: PaymentAttempt = {
           id: `att_wh_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
           orderReference: order.reference,
           provider: providerId,
@@ -1003,31 +1117,80 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
           rawPayload: verification.rawPayload,
           createdAt: now,
           updatedAt: now,
-        });
-        db.recordAuditLog({
+        };
+        const failAudit = {
           actor: `${providerId.toUpperCase()} Gateway`,
           role: 'system',
           action: 'PAYMENT_ATTEMPT_FAILED',
           targetType: 'PAYMENT',
           targetId: order.reference,
-          category: 'payment_failure',
-          severity: 'warning',
+          category: 'payment_failure' as const,
+          severity: 'warning' as const,
           details: `Payment attempt failed on ${provider.name} for order ${order.reference}. Transaction ID: ${verification.providerTransactionId || 'N/A'}`,
-        });
-        committed = webhookIdempotency.commit(idempotencyKey, claim.claimToken);
-      } else if (verification.status === 'CANCELLED') {
-        if (!isOrderAlreadyPaid(order)) {
-          const transition = db.updateOrderStatus(
-            order.reference,
-            'PAYMENT_CANCELLED',
-            `Customer cancelled payment on ${provider.name}`,
-            `${providerId.toUpperCase()} Webhook`
-          );
-          if (!transition.success) {
-            return res.status(409).json({ success: false, error: transition.error });
+        };
+
+        if (durable) {
+          if (!isOrderAlreadyPaid(order)) {
+            const transition = await pgStore.processWebhookTransitionTx({
+              reference: order.reference,
+              nextStatus: 'PAYMENT_FAILED',
+              note: `Payment attempt failed on ${provider.name}. Transaction ID: ${verification.providerTransactionId}`,
+              updatedBy: `${providerId.toUpperCase()} Webhook`,
+              paymentAttempt: attempt,
+              auditLog: failAudit,
+            });
+            if (!transition.success) {
+              return res.status(409).json({ success: false, error: transition.error });
+            }
+          } else {
+            await pgStore.addPaymentAttempt(order.reference, attempt);
+            await pgStore.recordAuditLog(failAudit);
           }
+          committed = await postgresWebhookIdempotency.commitAsync(idempotencyKey, claim.claimToken);
+        } else {
+          if (!isOrderAlreadyPaid(order)) {
+            const transition = db.updateOrderStatus(
+              order.reference,
+              'PAYMENT_FAILED',
+              `Payment attempt failed on ${provider.name}. Transaction ID: ${verification.providerTransactionId}`,
+              `${providerId.toUpperCase()} Webhook`
+            );
+            if (!transition.success) {
+              return res.status(409).json({ success: false, error: transition.error });
+            }
+          }
+          db.addPaymentAttempt(order.reference, attempt);
+          db.recordAuditLog(failAudit);
+          committed = webhookIdempotency.commit(idempotencyKey, claim.claimToken);
         }
-        committed = webhookIdempotency.commit(idempotencyKey, claim.claimToken);
+      } else if (verification.status === 'CANCELLED') {
+        if (durable) {
+          if (!isOrderAlreadyPaid(order)) {
+            const transition = await pgStore.processWebhookTransitionTx({
+              reference: order.reference,
+              nextStatus: 'PAYMENT_CANCELLED',
+              note: `Customer cancelled payment on ${provider.name}`,
+              updatedBy: `${providerId.toUpperCase()} Webhook`,
+            });
+            if (!transition.success) {
+              return res.status(409).json({ success: false, error: transition.error });
+            }
+          }
+          committed = await postgresWebhookIdempotency.commitAsync(idempotencyKey, claim.claimToken);
+        } else {
+          if (!isOrderAlreadyPaid(order)) {
+            const transition = db.updateOrderStatus(
+              order.reference,
+              'PAYMENT_CANCELLED',
+              `Customer cancelled payment on ${provider.name}`,
+              `${providerId.toUpperCase()} Webhook`
+            );
+            if (!transition.success) {
+              return res.status(409).json({ success: false, error: transition.error });
+            }
+          }
+          committed = webhookIdempotency.commit(idempotencyKey, claim.claimToken);
+        }
       }
 
       if (!committed) {
@@ -1040,7 +1203,11 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
       res.json({ success: true, message: 'Webhook processed successfully' });
     } finally {
       if (!committed) {
-        webhookIdempotency.release(idempotencyKey, claim.claimToken);
+        if (durable) {
+          await postgresWebhookIdempotency.releaseAsync(idempotencyKey, claim.claimToken);
+        } else {
+          webhookIdempotency.release(idempotencyKey, claim.claimToken);
+        }
       }
     }
   } catch (error: unknown) {
@@ -1062,13 +1229,14 @@ apiRouter.post('/payments/simulate-webhook', async (req: Request, res: Response)
     if (!parsed.success) {
       return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const durable = usePg();
     const { orderReference, outcome, provider } = parsed.data;
-    const order = db.getOrderByReference(orderReference);
+    const order = durable ? await pgStore.getOrderByReference(orderReference) : db.getOrderByReference(orderReference);
     if (!order) {
       return res.status(404).json({ success: false, error: 'Order not found' });
     }
 
-    const admin = getOptionalAdminFromBearer(req);
+    const admin = await getOptionalAdminFromBearer(req);
     const ctx = getRequesterContext(req);
     if (!admin && !ctx.authenticatedCustomerId) {
       return res.status(401).json({ success: false, error: 'Authentication required for sandbox simulation.' });
@@ -1080,39 +1248,46 @@ apiRouter.post('/payments/simulate-webhook', async (req: Request, res: Response)
     const providerName = provider || order.paymentMethod;
 
     if (outcome === 'SUCCESS') {
-      db.updateOrderStatus(
-        order.reference,
-        'PAID',
-        `[SANDBOX SIMULATED] Payment marked complete via ${providerName.toUpperCase()} (non-production preview only).`,
-        'Sandbox Payment Simulator'
-      );
+      const note = `[SANDBOX SIMULATED] Payment marked complete via ${providerName.toUpperCase()} (non-production preview only).`;
+      if (durable) await pgStore.updateOrderStatus(order.reference, 'PAID', note, 'Sandbox Payment Simulator');
+      else db.updateOrderStatus(order.reference, 'PAID', note, 'Sandbox Payment Simulator');
     } else if (outcome === 'FAIL') {
-      db.recordAuditLog({
+      const failLog = {
         actor: 'Payment Sandbox Simulator',
         role: 'system',
         action: 'PAYMENT_ATTEMPT_FAILED',
         targetType: 'PAYMENT',
         targetId: order.reference,
-        category: 'payment_failure',
-        severity: 'warning',
+        category: 'payment_failure' as const,
+        severity: 'warning' as const,
         details: `[SANDBOX SIMULATED] Payment failure for order ${order.reference} via ${providerName.toUpperCase()}`,
-      });
-      db.updateOrderStatus(
-        order.reference,
-        'PAYMENT_FAILED',
-        `[SANDBOX SIMULATED] Payment failure via ${providerName.toUpperCase()}.`,
-        'Sandbox Payment Simulator'
-      );
+      };
+      const failNote = `[SANDBOX SIMULATED] Payment failure via ${providerName.toUpperCase()}.`;
+      if (durable) {
+        await pgStore.processWebhookTransitionTx({
+          reference: order.reference,
+          nextStatus: 'PAYMENT_FAILED',
+          note: failNote,
+          updatedBy: 'Sandbox Payment Simulator',
+          auditLog: failLog,
+        });
+      } else {
+        db.recordAuditLog(failLog);
+        db.updateOrderStatus(order.reference, 'PAYMENT_FAILED', failNote, 'Sandbox Payment Simulator');
+      }
     } else if (outcome === 'CANCEL') {
-      db.updateOrderStatus(
-        order.reference,
-        'PAYMENT_CANCELLED',
-        `[SANDBOX SIMULATED] Customer cancelled payment.`,
-        'Sandbox Payment Simulator'
-      );
+      const cancelNote = '[SANDBOX SIMULATED] Customer cancelled payment.';
+      if (durable) {
+        await pgStore.updateOrderStatus(order.reference, 'PAYMENT_CANCELLED', cancelNote, 'Sandbox Payment Simulator');
+      } else {
+        db.updateOrderStatus(order.reference, 'PAYMENT_CANCELLED', cancelNote, 'Sandbox Payment Simulator');
+      }
     }
 
-    res.json({ success: true, simulated: true, order: db.getOrderByReference(orderReference) });
+    const updatedOrder = durable
+      ? await pgStore.getOrderByReference(orderReference)
+      : db.getOrderByReference(orderReference);
+    res.json({ success: true, simulated: true, order: updatedOrder });
   } catch (error: unknown) {
     sendInternalError(res, 'POST /payments/simulate-webhook', error);
   }
@@ -1120,14 +1295,16 @@ apiRouter.post('/payments/simulate-webhook', async (req: Request, res: Response)
 
 // ---- Orders Lookup & Details ----
 
-apiRouter.get('/orders/:reference', (req: Request, res: Response) => {
+apiRouter.get('/orders/:reference', async (req: Request, res: Response) => {
   try {
-    const order = db.getOrderByReference(req.params.reference);
+    const order = usePg()
+      ? await pgStore.getOrderByReference(req.params.reference)
+      : db.getOrderByReference(req.params.reference);
     if (!order) {
       return res.status(404).json({ success: false, error: 'Order not found' });
     }
 
-    const admin = getOptionalAdminFromBearer(req);
+    const admin = await getOptionalAdminFromBearer(req);
     const ctx = getRequesterContext(req);
     if (!admin && !ctx.authenticatedCustomerId) {
       return res.status(401).json({
@@ -1148,15 +1325,16 @@ apiRouter.get('/orders/:reference', (req: Request, res: Response) => {
   }
 });
 
-apiRouter.post('/orders/lookup', emailFormRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/orders/lookup', emailFormRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = orderLookupSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
     const { reference, email } = parsed.data;
+    const cleanRef = reference.trim().toUpperCase();
 
-    const order = db.getOrderByReference(reference.trim().toUpperCase());
+    const order = usePg() ? await pgStore.getOrderByReference(cleanRef) : db.getOrderByReference(cleanRef);
     if (!order || order.customerEmail.toLowerCase() !== email.trim().toLowerCase()) {
       return res.status(404).json({ success: false, error: 'No matching order found for this email and reference.' });
     }
@@ -1169,17 +1347,18 @@ apiRouter.post('/orders/lookup', emailFormRateLimiter, (req: Request, res: Respo
 
 // ---- Store Information & Settings ----
 
-apiRouter.get('/store/settings', (_req: Request, res: Response) => {
+apiRouter.get('/store/settings', async (_req: Request, res: Response) => {
   try {
-    const settings = db.getSettings();
-    const shippingMethods = db.getShippingMethods();
+    const durable = usePg();
+    const settings = durable ? await pgStore.getSettings() : db.getSettings();
+    const shippingMethods = durable ? await pgStore.getShippingMethods() : db.getShippingMethods();
     res.json({ success: true, settings, shippingMethods });
   } catch (error: unknown) {
     sendInternalError(res, 'GET /store/settings', error);
   }
 });
 
-apiRouter.post('/coupons/validate', (req: Request, res: Response) => {
+apiRouter.post('/coupons/validate', async (req: Request, res: Response) => {
   try {
     const parsed = couponValidateSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1187,7 +1366,7 @@ apiRouter.post('/coupons/validate', (req: Request, res: Response) => {
     }
     const { code } = parsed.data;
 
-    const coupon = db.getCoupon(code);
+    const coupon = usePg() ? await pgStore.getCoupon(code) : db.getCoupon(code);
     if (!coupon || !coupon.isActive) {
       return res.status(404).json({ success: false, error: 'Invalid or expired coupon code' });
     }
@@ -1198,26 +1377,20 @@ apiRouter.post('/coupons/validate', (req: Request, res: Response) => {
   }
 });
 
-apiRouter.get('/coupons/active', (_req: Request, res: Response) => {
+apiRouter.get('/coupons/active', async (_req: Request, res: Response) => {
   try {
-    const activeCoupons = db.getActiveCoupons();
+    const activeCoupons = usePg() ? await pgStore.getActiveCoupons() : db.getActiveCoupons();
     res.json({ success: true, coupons: activeCoupons });
   } catch (error: unknown) {
     sendInternalError(res, 'GET /coupons/active', error);
   }
 });
 
-
-
-
-
-
-
 // ---- Promotional Banners & Seasonal Sales ----
 
-apiRouter.get('/promotions/active', (_req: Request, res: Response) => {
+apiRouter.get('/promotions/active', async (_req: Request, res: Response) => {
   try {
-    const banners = db.getActivePromotionalBanners();
+    const banners = usePg() ? await pgStore.getActivePromotionalBanners() : db.getActivePromotionalBanners();
     res.json({ success: true, banners });
   } catch (error: unknown) {
     sendInternalError(res, 'GET /promotions/active', error);
@@ -1225,17 +1398,6 @@ apiRouter.get('/promotions/active', (_req: Request, res: Response) => {
 });
 
 // ---- Personalization & Targeted Software/Support Ad Engine ----
-
-const VALID_BEHAVIOR_TYPES: CustomerBehaviorEventType[] = [
-  'product_view',
-  'category_view',
-  'search',
-  'cart_add',
-  'wishlist_toggle',
-  'coupon_apply',
-  'ad_impression',
-  'ad_click',
-];
 
 function getVerifiedCustomerFromBearer(req: Request): {
   customerId?: string;
@@ -1267,7 +1429,7 @@ function getVerifiedCustomerFromBearer(req: Request): {
   };
 }
 
-apiRouter.post('/personalization/track', apiRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/personalization/track', apiRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = personalizationTrackSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1276,7 +1438,7 @@ apiRouter.post('/personalization/track', apiRateLimiter, (req: Request, res: Res
     const { type, productId, category, brand, searchQuery, couponCode, adOfferId } = parsed.data;
 
     const verified = getVerifiedCustomerFromBearer(req);
-    const event = db.recordBehaviorEvent({
+    const params = {
       type: type as CustomerBehaviorEventType,
       customerId: verified.customerId,
       customerEmail: verified.customerEmail,
@@ -1287,15 +1449,16 @@ apiRouter.post('/personalization/track', apiRateLimiter, (req: Request, res: Res
       searchQuery,
       couponCode,
       adOfferId,
-    });
+    };
 
+    const event = usePg() ? await pgStore.recordBehaviorEvent(params) : db.recordBehaviorEvent(params);
     res.status(201).json({ success: true, eventId: event.id });
   } catch (error: unknown) {
     sendInternalError(res, 'POST /personalization/track', error);
   }
 });
 
-apiRouter.get('/personalization/experience', apiRateLimiter, (req: Request, res: Response) => {
+apiRouter.get('/personalization/experience', apiRateLimiter, async (req: Request, res: Response) => {
   try {
     const verified = getVerifiedCustomerFromBearer(req);
     const contextCategory =
@@ -1303,12 +1466,16 @@ apiRouter.get('/personalization/experience', apiRateLimiter, (req: Request, res:
         ? req.query.contextCategory.trim()
         : undefined;
 
-    const experience = db.getPersonalizedExperience({
+    const params = {
       customerId: verified.customerId,
       customerEmail: verified.customerEmail,
       sessionId: verified.sessionId,
       contextCategory,
-    });
+    };
+
+    const experience = usePg()
+      ? await pgStore.getPersonalizedExperience(params)
+      : db.getPersonalizedExperience(params);
 
     res.json({ success: true, experience });
   } catch (error: unknown) {
@@ -1316,11 +1483,9 @@ apiRouter.get('/personalization/experience', apiRateLimiter, (req: Request, res:
   }
 });
 
-
-
 // ---- Customer Accounts & Portal API ----
 
-apiRouter.post('/customer/register', authRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/customer/register', authRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = customerRegisterSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1328,12 +1493,13 @@ apiRouter.post('/customer/register', authRateLimiter, (req: Request, res: Respon
     }
     const { name, email, password, phone, address } = parsed.data;
 
-    const result = db.registerCustomer({ name, email, password, phone, address });
+    const result = usePg()
+      ? await pgStore.registerCustomer({ name, email, password, phone, address })
+      : db.registerCustomer({ name, email, password, phone, address });
     if (!result.success) {
       return res.status(400).json(result);
     }
 
-    // Strip verificationCode from HTTP responses outside explicit dev/test environments
     if (isProductionMode()) {
       const { verificationCode: _otp, ...publicResult } = result;
       return res.json(publicResult);
@@ -1345,7 +1511,7 @@ apiRouter.post('/customer/register', authRateLimiter, (req: Request, res: Respon
   }
 });
 
-apiRouter.post('/customer/verify-email', authRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/customer/verify-email', authRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = verifyEmailSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1353,7 +1519,9 @@ apiRouter.post('/customer/verify-email', authRateLimiter, (req: Request, res: Re
     }
     const { email, code } = parsed.data;
 
-    const result = db.verifyCustomerEmail(email, code);
+    const result = usePg()
+      ? await pgStore.verifyCustomerEmail(email, code)
+      : db.verifyCustomerEmail(email, code);
     if (!result.success) {
       return res.status(400).json(result);
     }
@@ -1364,7 +1532,7 @@ apiRouter.post('/customer/verify-email', authRateLimiter, (req: Request, res: Re
   }
 });
 
-apiRouter.post('/customer/resend-code', emailFormRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/customer/resend-code', emailFormRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = resendCodeSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1372,7 +1540,9 @@ apiRouter.post('/customer/resend-code', emailFormRateLimiter, (req: Request, res
     }
     const { email } = parsed.data;
 
-    const result = db.resendVerificationCode(email);
+    const result = usePg()
+      ? await pgStore.resendVerificationCode(email)
+      : db.resendVerificationCode(email);
     if (!result.success) {
       return res.status(400).json(result);
     }
@@ -1388,7 +1558,7 @@ apiRouter.post('/customer/resend-code', emailFormRateLimiter, (req: Request, res
   }
 });
 
-apiRouter.post('/customer/login', authRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/customer/login', authRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = customerLoginSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1396,7 +1566,9 @@ apiRouter.post('/customer/login', authRateLimiter, (req: Request, res: Response)
     }
     const { email, password } = parsed.data;
 
-    const result = db.authenticateCustomer(email, password);
+    const result = usePg()
+      ? await pgStore.authenticateCustomer(email, password)
+      : db.authenticateCustomer(email, password);
     if (!result.success) {
       return res.status(401).json(result);
     }
@@ -1408,7 +1580,7 @@ apiRouter.post('/customer/login', authRateLimiter, (req: Request, res: Response)
 });
 
 // Social Login / Registration (Google & Facebook SSO)
-apiRouter.post('/customer/social-login', authRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/customer/social-login', authRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = socialLoginSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1416,7 +1588,6 @@ apiRouter.post('/customer/social-login', authRateLimiter, (req: Request, res: Re
     }
     const { provider, email, name, avatar, phone } = parsed.data;
 
-    // Never trust unverified client-supplied email/provider assertions outside explicit dev/test
     if (isProductionMode()) {
       return res.status(403).json({
         success: false,
@@ -1425,13 +1596,17 @@ apiRouter.post('/customer/social-login', authRateLimiter, (req: Request, res: Re
       });
     }
 
-    const result = db.socialLoginCustomer({
+    const socialParams = {
       provider,
       email,
       name: name || (provider === 'google' ? 'Google Customer' : 'Facebook Customer'),
       avatar,
       phone,
-    });
+    };
+
+    const result = usePg()
+      ? await pgStore.socialLoginCustomer(socialParams)
+      : db.socialLoginCustomer(socialParams);
 
     if (!result.success) {
       return res.status(403).json(result);
@@ -1443,7 +1618,7 @@ apiRouter.post('/customer/social-login', authRateLimiter, (req: Request, res: Re
   }
 });
 
-apiRouter.get('/customer/me', (req: Request, res: Response) => {
+apiRouter.get('/customer/me', async (req: Request, res: Response) => {
   try {
     const ctx = getRequesterContext(req);
     if (!ctx.authenticatedCustomerId) {
@@ -1453,7 +1628,9 @@ apiRouter.get('/customer/me', (req: Request, res: Response) => {
       });
     }
 
-    const customer = db.getCustomerById(ctx.authenticatedCustomerId);
+    const customer = usePg()
+      ? await pgStore.getCustomerById(ctx.authenticatedCustomerId)
+      : db.getCustomerById(ctx.authenticatedCustomerId);
     if (!customer) {
       return res.status(404).json({ success: false, error: 'Customer account not found' });
     }
@@ -1465,7 +1642,7 @@ apiRouter.get('/customer/me', (req: Request, res: Response) => {
 });
 
 // POPIA Section 14 Customer Data Portability Export
-apiRouter.get('/customer/export-data', (req: Request, res: Response) => {
+apiRouter.get('/customer/export-data', async (req: Request, res: Response) => {
   try {
     const ctx = getRequesterContext(req);
     if (!ctx.authenticatedCustomerId) {
@@ -1480,7 +1657,9 @@ apiRouter.get('/customer/export-data', (req: Request, res: Response) => {
       });
     }
 
-    const exportResult = db.exportCustomerData(requestedCustomerId);
+    const exportResult = usePg()
+      ? await pgStore.exportCustomerData(requestedCustomerId)
+      : db.exportCustomerData(requestedCustomerId);
     if (!exportResult.success) {
       return res.status(404).json(exportResult);
     }
@@ -1492,7 +1671,7 @@ apiRouter.get('/customer/export-data', (req: Request, res: Response) => {
 });
 
 // POPIA Section 14 Right to be Forgotten (Account Deletion & Data Purge)
-apiRouter.post('/customer/delete-account', (req: Request, res: Response) => {
+apiRouter.post('/customer/delete-account', async (req: Request, res: Response) => {
   try {
     const ctx = getRequesterContext(req);
     if (!ctx.authenticatedCustomerId) {
@@ -1515,7 +1694,9 @@ apiRouter.post('/customer/delete-account', (req: Request, res: Response) => {
       });
     }
 
-    const deleteResult = db.deleteCustomerAccount(targetCustomerId);
+    const deleteResult = usePg()
+      ? await pgStore.deleteCustomerAccount(targetCustomerId)
+      : db.deleteCustomerAccount(targetCustomerId);
     if (!deleteResult.success) {
       return res.status(404).json(deleteResult);
     }
@@ -1526,7 +1707,7 @@ apiRouter.post('/customer/delete-account', (req: Request, res: Response) => {
   }
 });
 
-apiRouter.put('/customer/profile', (req: Request, res: Response) => {
+apiRouter.put('/customer/profile', async (req: Request, res: Response) => {
   try {
     const ctx = getRequesterContext(req);
     if (!ctx.authenticatedCustomerId) {
@@ -1547,14 +1728,16 @@ apiRouter.put('/customer/profile', (req: Request, res: Response) => {
     }
 
     const safeUpdates = sanitizeCustomerProfileUpdates(parsed.data.updates);
-    const result = db.updateCustomerProfile(targetCustomerId, safeUpdates);
+    const result = usePg()
+      ? await pgStore.updateCustomerProfile(targetCustomerId, safeUpdates)
+      : db.updateCustomerProfile(targetCustomerId, safeUpdates);
     res.json(result);
   } catch (error: unknown) {
     sendInternalError(res, 'PUT /customer/profile', error);
   }
 });
 
-apiRouter.post('/customer/favourites/toggle', (req: Request, res: Response) => {
+apiRouter.post('/customer/favourites/toggle', async (req: Request, res: Response) => {
   try {
     const ctx = getRequesterContext(req);
     if (!ctx.authenticatedCustomerId) {
@@ -1574,14 +1757,16 @@ apiRouter.post('/customer/favourites/toggle', (req: Request, res: Response) => {
       });
     }
 
-    const favourites = db.toggleCustomerFavourite(targetCustomerId, parsed.data.productId);
+    const favourites = usePg()
+      ? await pgStore.toggleCustomerFavourite(targetCustomerId, parsed.data.productId)
+      : db.toggleCustomerFavourite(targetCustomerId, parsed.data.productId);
     res.json({ success: true, favourites });
   } catch (error: unknown) {
     sendInternalError(res, 'POST /customer/favourites/toggle', error);
   }
 });
 
-apiRouter.get('/customer/orders', (req: Request, res: Response) => {
+apiRouter.get('/customer/orders', async (req: Request, res: Response) => {
   try {
     const ctx = getRequesterContext(req);
     if (!ctx.authenticatedCustomerId) {
@@ -1598,7 +1783,9 @@ apiRouter.get('/customer/orders', (req: Request, res: Response) => {
       });
     }
 
-    const orders = db.getCustomerOrders(ctx.authenticatedCustomerId);
+    const orders = usePg()
+      ? await pgStore.getCustomerOrders(ctx.authenticatedCustomerId)
+      : db.getCustomerOrders(ctx.authenticatedCustomerId);
     res.json({ success: true, count: orders.length, orders });
   } catch (error: unknown) {
     sendInternalError(res, 'GET /customer/orders', error);
@@ -1607,9 +1794,11 @@ apiRouter.get('/customer/orders', (req: Request, res: Response) => {
 
 // ---- Product Reviews API ----
 
-apiRouter.get('/products/:id/reviews', (req: Request, res: Response) => {
+apiRouter.get('/products/:id/reviews', async (req: Request, res: Response) => {
   try {
-    const reviews = db.getReviewsForProduct(req.params.id);
+    const reviews = usePg()
+      ? await pgStore.getReviewsForProduct(req.params.id)
+      : db.getReviewsForProduct(req.params.id);
     const totalRating = reviews.reduce((sum, r) => sum + r.rating, 0);
     const averageRating = reviews.length > 0 ? Number((totalRating / reviews.length).toFixed(1)) : 5.0;
 
@@ -1625,7 +1814,7 @@ apiRouter.get('/products/:id/reviews', (req: Request, res: Response) => {
   }
 });
 
-apiRouter.post('/products/:id/reviews', apiRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/products/:id/reviews', apiRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = createReviewSchema.safeParse({
       ...req.body,
@@ -1636,8 +1825,7 @@ apiRouter.post('/products/:id/reviews', apiRateLimiter, (req: Request, res: Resp
     }
     const ctx = getRequesterContext(req);
     const { authorName, rating, title, comment } = parsed.data;
-
-    const result = db.addReview({
+    const reviewParams = {
       productId: req.params.id,
       userId: ctx.authenticatedCustomerId,
       authorName,
@@ -1645,8 +1833,9 @@ apiRouter.post('/products/:id/reviews', apiRateLimiter, (req: Request, res: Resp
       title,
       comment,
       customerEmail: ctx.authenticatedEmail,
-    });
+    };
 
+    const result = usePg() ? await pgStore.addReview(reviewParams) : db.addReview(reviewParams);
     res.json(result);
   } catch (error: unknown) {
     sendInternalError(res, 'POST /products/:id/reviews', error);
@@ -1655,7 +1844,7 @@ apiRouter.post('/products/:id/reviews', apiRateLimiter, (req: Request, res: Resp
 
 // ---- Price Drop Alert Subscriptions API (Email Rate Limited) ----
 
-apiRouter.post('/products/:productId/price-alerts', emailFormRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/products/:productId/price-alerts', emailFormRateLimiter, async (req: Request, res: Response) => {
   try {
     const { productId } = req.params;
     const parsed = createPriceAlertSchema.safeParse({
@@ -1670,29 +1859,36 @@ apiRouter.post('/products/:productId/price-alerts', emailFormRateLimiter, (req: 
     }
     const ctx = getRequesterContext(req);
     const { email, targetType, customTargetPriceCents } = parsed.data;
-
-    const result = db.createPriceAlert({
+    const params = {
       productId,
       email,
       targetType,
       customTargetPriceCents,
       customerId: ctx.authenticatedCustomerId,
-    });
+    };
 
+    const result = usePg() ? await pgStore.createPriceAlert(params) : db.createPriceAlert(params);
     res.json(result);
   } catch (error: any) {
     res.status(400).json({ success: false, error: error.message });
   }
 });
 
-apiRouter.get('/price-alerts', (req: Request, res: Response) => {
+apiRouter.get('/price-alerts', async (req: Request, res: Response) => {
   try {
-    const admin = getOptionalAdminFromBearer(req);
+    const admin = await getOptionalAdminFromBearer(req);
     const ctx = getRequesterContext(req);
+    const durable = usePg();
 
     if (admin) {
       const email = req.query.email as string | undefined;
-      const alerts = email ? db.getPriceAlertsByEmail(email) : db.getAllPriceAlerts();
+      const alerts = email
+        ? durable
+          ? await pgStore.getPriceAlertsByEmail(email)
+          : db.getPriceAlertsByEmail(email)
+        : durable
+        ? await pgStore.getAllPriceAlerts()
+        : db.getAllPriceAlerts();
       return res.json({ success: true, count: alerts.length, alerts });
     }
 
@@ -1703,7 +1899,9 @@ apiRouter.get('/price-alerts', (req: Request, res: Response) => {
       });
     }
 
-    const alerts = db.getPriceAlertsByEmail(ctx.authenticatedEmail);
+    const alerts = durable
+      ? await pgStore.getPriceAlertsByEmail(ctx.authenticatedEmail)
+      : db.getPriceAlertsByEmail(ctx.authenticatedEmail);
     res.json({ success: true, count: alerts.length, alerts });
   } catch (error: unknown) {
     sendInternalError(res, 'GET /price-alerts', error);
@@ -1711,10 +1909,11 @@ apiRouter.get('/price-alerts', (req: Request, res: Response) => {
 });
 
 // Principle 5: Strict JWT ownership check before delete (never accept raw ?email= bypass)
-apiRouter.delete('/price-alerts/:id', (req: Request, res: Response) => {
+apiRouter.delete('/price-alerts/:id', async (req: Request, res: Response) => {
   try {
-    const admin = getOptionalAdminFromBearer(req);
+    const admin = await getOptionalAdminFromBearer(req);
     const ctx = getRequesterContext(req);
+    const durable = usePg();
 
     if (!admin && !ctx.authenticatedCustomerId) {
       return res.status(401).json({
@@ -1723,7 +1922,8 @@ apiRouter.delete('/price-alerts/:id', (req: Request, res: Response) => {
       });
     }
 
-    const alert = db.getAllPriceAlerts().find((a) => a.id === req.params.id);
+    const allAlerts = durable ? await pgStore.getAllPriceAlerts() : db.getAllPriceAlerts();
+    const alert = allAlerts.find((a) => a.id === req.params.id);
     if (!alert) {
       return res.status(404).json({ success: false, error: 'Price alert not found' });
     }
@@ -1735,7 +1935,9 @@ apiRouter.delete('/price-alerts/:id', (req: Request, res: Response) => {
       });
     }
 
-    const success = db.cancelPriceAlert(req.params.id, alert.email);
+    const success = durable
+      ? await pgStore.cancelPriceAlert(req.params.id, alert.email)
+      : db.cancelPriceAlert(req.params.id, alert.email);
     if (!success) {
       return res.status(404).json({ success: false, error: 'Alert not found or unauthorized' });
     }
@@ -1746,24 +1948,26 @@ apiRouter.delete('/price-alerts/:id', (req: Request, res: Response) => {
 });
 
 // Principle 4: Rate-limit every form that sends email (Newsletter & Contact Form)
-apiRouter.post('/newsletter/subscribe', emailFormRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/newsletter/subscribe', emailFormRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = newsletterSubscribeSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
     const cleanEmail = parsed.data.email.toLowerCase();
-
-    db.recordAuditLog({
+    const log = {
       actor: cleanEmail,
       role: 'guest',
       action: 'NEWSLETTER_SUBSCRIBE',
       targetType: 'MARKETING',
       targetId: cleanEmail,
-      category: 'system',
-      severity: 'info',
+      category: 'system' as const,
+      severity: 'info' as const,
       details: `Newsletter subscription confirmed for ${cleanEmail}`,
-    });
+    };
+
+    if (usePg()) await pgStore.recordAuditLog(log);
+    else db.recordAuditLog(log);
 
     res.json({ success: true, message: 'Subscribed to VIP Tech alerts successfully.' });
   } catch (error: unknown) {
@@ -1771,34 +1975,41 @@ apiRouter.post('/newsletter/subscribe', emailFormRateLimiter, (req: Request, res
   }
 });
 
-apiRouter.post('/contact/send', emailFormRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/contact/send', emailFormRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = contactFormSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const durable = usePg();
     const { name, email, subject, message, orderReference } = parsed.data;
-
-    const ticket = db.createSupportTicket({
+    const ticketParams = {
       customerName: name,
       customerEmail: email,
       subject: subject || 'General Storefront Inquiry',
       message,
-      category: orderReference ? 'order_delivery' : 'general',
-      priority: 'medium',
+      category: (orderReference ? 'order_delivery' : 'general') as 'order_delivery' | 'general',
+      priority: 'medium' as const,
       orderReference,
-    });
+    };
 
-    db.recordAuditLog({
+    const ticket = durable
+      ? await pgStore.createSupportTicket(ticketParams)
+      : db.createSupportTicket(ticketParams);
+
+    const log = {
       actor: email.toLowerCase(),
       role: 'guest',
       action: 'CONTACT_FORM_SUBMISSION',
       targetType: 'SUPPORT',
       targetId: ticket.reference,
-      category: 'system',
-      severity: 'info',
+      category: 'system' as const,
+      severity: 'info' as const,
       details: `Support ticket ${ticket.reference} created from ${name} (${email}): ${subject || 'General Inquiry'}`,
-    });
+    };
+
+    if (durable) await pgStore.recordAuditLog(log);
+    else db.recordAuditLog(log);
 
     res.json({
       success: true,
@@ -1814,7 +2025,7 @@ apiRouter.post('/contact/send', emailFormRateLimiter, (req: Request, res: Respon
 apiRouter.post(
   '/products/:productId/simulate-price-drop',
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       if (!isDevSimulationEnabled()) {
         return res.status(403).json({
@@ -1830,7 +2041,9 @@ apiRouter.post(
         return res.status(400).json({ success: false, error: 'newPriceCents is required and must be greater than zero.' });
       }
 
-      const result = db.simulatePriceDrop(productId, Math.round(newPriceCents));
+      const result = usePg()
+        ? await pgStore.simulatePriceDrop(productId, Math.round(newPriceCents))
+        : db.simulatePriceDrop(productId, Math.round(newPriceCents));
       res.json(result);
     } catch (error: any) {
       res.status(400).json({ success: false, error: error.message });
@@ -1843,20 +2056,25 @@ apiRouter.post(
 // =========================================================================
 
 // Public auth status check (never discloses credentials)
-apiRouter.get('/admin/auth/status', (req: Request, res: Response) => {
+apiRouter.get('/admin/auth/status', async (req: Request, res: Response) => {
   try {
-    const meta = db.getAdminAuthStatusMeta();
+    const durable = usePg();
+    const meta = durable ? await pgStore.getAdminAuthStatusMeta() : db.getAdminAuthStatusMeta();
     let authenticated = false;
     let admin: any = null;
 
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
-      const decoded = verifyAdminToken(authHeader.substring(7).trim());
+      const token = authHeader.substring(7).trim();
+      const decoded = durable ? await verifyAdminTokenAsync(token) : verifyAdminToken(token);
       if (decoded) {
-        const staffMember = db.getStaffMembers().find((s) => s.id === decoded.staffId);
+        const staffList = durable ? await pgStore.getStaffMembers() : db.getStaffMembers();
+        const staffMember = staffList.find((s) => s.id === decoded.staffId);
         if (staffMember && staffMember.status === 'active') {
           authenticated = true;
           admin = staffMember;
+        } else if (durable) {
+          await revokeAdminTokenAsync(decoded.jti, 'staff_missing_or_inactive');
         } else {
           revokeAdminToken(decoded.jti);
         }
@@ -1875,14 +2093,16 @@ apiRouter.get('/admin/auth/status', (req: Request, res: Response) => {
 });
 
 // First-run initial administrator claim (locks permanently once configured)
-apiRouter.post('/admin/auth/bootstrap', authRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/admin/auth/bootstrap', authRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = adminBootstrapSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
     const { email, name, password } = parsed.data;
-    const result = db.claimInitialAdminAccess({ email, name, password });
+    const result = usePg()
+      ? await pgStore.claimInitialAdminAccess({ email, name, password })
+      : db.claimInitialAdminAccess({ email, name, password });
     if (!result.success) {
       return res.status(result.statusCode || 400).json({ success: false, error: result.error });
     }
@@ -1897,14 +2117,16 @@ apiRouter.post('/admin/auth/bootstrap', authRateLimiter, (req: Request, res: Res
 });
 
 // Administrator & staff login
-apiRouter.post('/admin/auth/login', authRateLimiter, (req: Request, res: Response) => {
+apiRouter.post('/admin/auth/login', authRateLimiter, async (req: Request, res: Response) => {
   try {
     const parsed = adminLoginSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
     const { email, password } = parsed.data;
-    const result = db.authenticateAdmin({ email: email || undefined, password });
+    const result = usePg()
+      ? await pgStore.authenticateAdmin({ email: email || undefined, password })
+      : db.authenticateAdmin({ email: email || undefined, password });
     if (!result.success) {
       return res.status(result.statusCode || 401).json({ success: false, error: result.error });
     }
@@ -1919,20 +2141,27 @@ apiRouter.post('/admin/auth/login', authRateLimiter, (req: Request, res: Respons
 });
 
 // Server-side token revocation logout
-apiRouter.post('/admin/auth/logout', requireAdmin(), (req: AdminRequest, res: Response) => {
+apiRouter.post('/admin/auth/logout', requireAdmin(), async (req: AdminRequest, res: Response) => {
   try {
     if (req.admin) {
-      revokeAdminToken(req.admin.jti);
-      db.recordAuditLog({
+      const durable = usePg();
+      const logoutLog = {
         actor: req.admin.email,
         role: req.admin.role,
         action: 'ADMIN_LOGOUT',
         targetType: 'AUTH',
         targetId: req.admin.staffId,
-        category: 'auth',
-        severity: 'info',
+        category: 'auth' as const,
+        severity: 'info' as const,
         details: `Administrator ${req.admin.email} signed out cleanly and revoked active session token.`,
-      });
+      };
+      if (durable) {
+        await revokeAdminTokenAsync(req.admin.jti, 'logout');
+        await pgStore.recordAuditLog(logoutLog);
+      } else {
+        revokeAdminToken(req.admin.jti);
+        db.recordAuditLog(logoutLog);
+      }
     }
     res.json({ success: true, message: 'Signed out cleanly and invalidated admin session.' });
   } catch (error: unknown) {
@@ -1941,10 +2170,10 @@ apiRouter.post('/admin/auth/logout', requireAdmin(), (req: AdminRequest, res: Re
 });
 
 // Dashboard KPIs, chart, recent orders, top products, system health, notifications
-apiRouter.get('/admin/overview', apiRateLimiter, requireAdmin(), (req: AdminRequest, res: Response) => {
+apiRouter.get('/admin/overview', apiRateLimiter, requireAdmin(), async (req: AdminRequest, res: Response) => {
   try {
     const timeframe = typeof req.query.timeframe === 'string' ? req.query.timeframe : 'Last 30 Days';
-    const overview = db.getAdminOverview(timeframe);
+    const overview = usePg() ? await pgStore.getAdminOverview(timeframe) : db.getAdminOverview(timeframe);
     res.json({ success: true, overview });
   } catch (error: unknown) {
     sendInternalError(res, 'GET /admin/overview', error);
@@ -1956,11 +2185,13 @@ apiRouter.get(
   '/admin/orders',
   apiRateLimiter,
   requireAdmin(['owner', 'admin', 'fulfilment_manager', 'customer_support']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const status = typeof req.query.status === 'string' ? req.query.status : undefined;
       const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-      const orders = db.getAdminOrders({ status, search });
+      const orders = usePg()
+        ? await pgStore.getAdminOrders({ status, search })
+        : db.getAdminOrders({ status, search });
       res.json({ success: true, count: orders.length, orders });
     } catch (error: unknown) {
       sendInternalError(res, 'GET /admin/orders', error);
@@ -1972,14 +2203,14 @@ apiRouter.patch(
   '/admin/orders/:reference',
   apiRateLimiter,
   requireAdmin(['owner', 'admin', 'fulfilment_manager']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const parsed = adminUpdateOrderSchema.safeParse(req.body || {});
       if (!parsed.success) {
         return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
       }
       const { nextStatus, note, courierName, trackingNumber, trackingUrl } = parsed.data;
-      const result = db.updateAdminOrder({
+      const params = {
         reference: req.params.reference,
         nextStatus: nextStatus as OrderStatus | undefined,
         note,
@@ -1987,7 +2218,8 @@ apiRouter.patch(
         trackingNumber,
         trackingUrl,
         updatedBy: req.admin?.name || req.admin?.email || 'Admin',
-      });
+      };
+      const result = usePg() ? await pgStore.updateAdminOrder(params) : db.updateAdminOrder(params);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2003,9 +2235,11 @@ apiRouter.get(
   '/admin/products',
   apiRateLimiter,
   requireAdmin(['owner', 'admin', 'inventory_manager']),
-  (_req: AdminRequest, res: Response) => {
+  async (_req: AdminRequest, res: Response) => {
     try {
-      const products = db.getProducts({ onlyActive: false });
+      const products = usePg()
+        ? await pgStore.getProducts({ onlyActive: false })
+        : db.getProducts({ onlyActive: false });
       res.json({ success: true, count: products.length, products });
     } catch (error: unknown) {
       sendInternalError(res, 'GET /admin/products', error);
@@ -2017,12 +2251,12 @@ apiRouter.post(
   '/admin/products',
   apiRateLimiter,
   requireAdmin(['owner', 'admin', 'inventory_manager']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
-      const result = db.createAdminProduct(
-        req.body || {},
-        req.admin?.name || req.admin?.email || 'Admin'
-      );
+      const actor = req.admin?.name || req.admin?.email || 'Admin';
+      const result = usePg()
+        ? await pgStore.createAdminProduct(req.body || {}, actor)
+        : db.createAdminProduct(req.body || {}, actor);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2037,13 +2271,12 @@ apiRouter.patch(
   '/admin/products/:id',
   apiRateLimiter,
   requireAdmin(['owner', 'admin', 'inventory_manager']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
-      const result = db.updateAdminProduct(
-        req.params.id,
-        req.body || {},
-        req.admin?.name || req.admin?.email || 'Admin'
-      );
+      const actor = req.admin?.name || req.admin?.email || 'Admin';
+      const result = usePg()
+        ? await pgStore.updateAdminProduct(req.params.id, req.body || {}, actor)
+        : db.updateAdminProduct(req.params.id, req.body || {}, actor);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2058,12 +2291,12 @@ apiRouter.post(
   '/admin/products/:id/duplicate',
   apiRateLimiter,
   requireAdmin(['owner', 'admin', 'inventory_manager']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
-      const result = db.duplicateAdminProduct(
-        req.params.id,
-        req.admin?.name || req.admin?.email || 'Admin'
-      );
+      const actor = req.admin?.name || req.admin?.email || 'Admin';
+      const result = usePg()
+        ? await pgStore.duplicateAdminProduct(req.params.id, actor)
+        : db.duplicateAdminProduct(req.params.id, actor);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2079,9 +2312,9 @@ apiRouter.get(
   '/admin/inventory',
   apiRateLimiter,
   requireAdmin(['owner', 'admin', 'inventory_manager']),
-  (_req: AdminRequest, res: Response) => {
+  async (_req: AdminRequest, res: Response) => {
     try {
-      const inventory = db.getAdminInventory();
+      const inventory = usePg() ? await pgStore.getAdminInventory() : db.getAdminInventory();
       res.json({ success: true, ...inventory });
     } catch (error: unknown) {
       sendInternalError(res, 'GET /admin/inventory', error);
@@ -2093,7 +2326,7 @@ apiRouter.post(
   '/admin/inventory/:productId/adjust',
   apiRateLimiter,
   requireAdmin(['owner', 'admin', 'inventory_manager']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const parsed = adminInventoryAdjustSchema.safeParse({
         ...req.body,
@@ -2103,15 +2336,16 @@ apiRouter.post(
         return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
       }
       const { quantityChange, type, reason, variantId } = parsed.data;
-
-      const result = db.adjustInventoryStock({
+      const params = {
         productId: req.params.productId,
         variantId: variantId && variantId.trim() ? variantId.trim() : undefined,
         quantityChange,
         type,
         reason: reason || 'Manual depot adjustment',
         actor: req.admin?.name || req.admin?.email || 'Inventory Admin',
-      });
+      };
+
+      const result = usePg() ? await pgStore.adjustInventoryStock(params) : db.adjustInventoryStock(params);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2127,11 +2361,13 @@ apiRouter.get(
   '/admin/customers',
   apiRateLimiter,
   requireAdmin(['owner', 'admin', 'customer_support']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const status = typeof req.query.status === 'string' ? req.query.status : undefined;
       const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-      const customers = db.getAdminCustomers({ status, search });
+      const customers = usePg()
+        ? await pgStore.getAdminCustomers({ status, search })
+        : db.getAdminCustomers({ status, search });
       res.json({ success: true, count: customers.length, customers });
     } catch (error: unknown) {
       sendInternalError(res, 'GET /admin/customers', error);
@@ -2143,9 +2379,11 @@ apiRouter.get(
   '/admin/customers/:id/dossier',
   apiRateLimiter,
   requireAdmin(['owner', 'admin', 'customer_support']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
-      const dossier = db.getAdminCustomerDossier(req.params.id);
+      const dossier = usePg()
+        ? await pgStore.getAdminCustomerDossier(req.params.id)
+        : db.getAdminCustomerDossier(req.params.id);
       if (!dossier) {
         return res.status(404).json({ success: false, error: 'Customer account not found' });
       }
@@ -2160,19 +2398,22 @@ apiRouter.patch(
   '/admin/customers/:id/status',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const parsed = adminCustomerStatusSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
       }
       const { status, reason } = parsed.data;
-      const result = db.updateCustomerAccountStatus({
+      const params = {
         customerId: req.params.id,
         status,
         reason,
         actor: req.admin?.email || 'Admin',
-      });
+      };
+      const result = usePg()
+        ? await pgStore.updateCustomerAccountStatus(params)
+        : db.updateCustomerAccountStatus(params);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2188,9 +2429,9 @@ apiRouter.get(
   '/admin/payments',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (_req: AdminRequest, res: Response) => {
+  async (_req: AdminRequest, res: Response) => {
     try {
-      const payments = db.getAdminPaymentsSummary();
+      const payments = usePg() ? await pgStore.getAdminPaymentsSummary() : db.getAdminPaymentsSummary();
       res.json({ success: true, ...payments });
     } catch (error: unknown) {
       sendInternalError(res, 'GET /admin/payments', error);
@@ -2202,14 +2443,17 @@ apiRouter.post(
   '/admin/payments/:reference/reconcile',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const parsed = adminReconcileSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
       }
+      const durable = usePg();
       const { action, note, externalReference, manualRefundConfirmed } = parsed.data;
-      const order = db.getOrderByReference(req.params.reference);
+      const order = durable
+        ? await pgStore.getOrderByReference(req.params.reference)
+        : db.getOrderByReference(req.params.reference);
       if (!order) {
         return res.status(404).json({ success: false, error: `Order ${req.params.reference} not found.` });
       }
@@ -2217,24 +2461,26 @@ apiRouter.post(
 
       if (action === 'reconcile_paid') {
         if (order.status === 'PAYMENT_FAILED' || order.status === 'PAYMENT_CANCELLED' || order.status === 'PAYMENT_EXPIRED') {
-          const step1 = db.updateAdminOrder({
+          const step1Params = {
             reference: order.reference,
-            nextStatus: 'PENDING_PAYMENT',
+            nextStatus: 'PENDING_PAYMENT' as OrderStatus,
             note: 'Payment session reopened for manual settlement reconciliation',
             updatedBy: actor,
-          });
+          };
+          const step1 = durable ? await pgStore.updateAdminOrder(step1Params) : db.updateAdminOrder(step1Params);
           if (!step1.success) {
             return res.status(400).json({ success: false, error: step1.error });
           }
         }
         const targetStatus: OrderStatus = order.status === 'FULFILMENT_ON_HOLD' ? 'PROCESSING' : 'PAID';
         const refSuffix = externalReference ? ` (Ref: ${externalReference})` : '';
-        const result = db.updateAdminOrder({
+        const step2Params = {
           reference: order.reference,
           nextStatus: targetStatus,
           note: note || `Payment manually reconciled & confirmed by ${actor}${refSuffix}`,
           updatedBy: actor,
-        });
+        };
+        const result = durable ? await pgStore.updateAdminOrder(step2Params) : db.updateAdminOrder(step2Params);
         if (!result.success) {
           return res.status(400).json({ success: false, error: result.error });
         }
@@ -2242,14 +2488,15 @@ apiRouter.post(
       }
 
       if (action === 'mark_refund_pending') {
-        const result = db.updateAdminOrder({
+        const params = {
           reference: order.reference,
-          nextStatus: 'REFUND_PENDING',
+          nextStatus: 'REFUND_PENDING' as OrderStatus,
           note:
             note ||
             `Refund requested by ${actor}. Awaiting manual settlement in payment provider merchant portal.`,
           updatedBy: actor,
-        });
+        };
+        const result = durable ? await pgStore.updateAdminOrder(params) : db.updateAdminOrder(params);
         if (!result.success) {
           return res.status(400).json({ success: false, error: result.error });
         }
@@ -2261,7 +2508,6 @@ apiRouter.post(
       }
 
       if (action === 'refund') {
-        // Automated gateway Refund APIs are not active yet — never simulate a COMPLETED refund.
         if (!manualRefundConfirmed || !externalReference) {
           return res.status(409).json({
             success: false,
@@ -2272,24 +2518,26 @@ apiRouter.post(
         }
 
         if (order.status === 'PROCESSING' || order.status === 'SHIPPED') {
-          const step1 = db.updateAdminOrder({
+          const step1Params = {
             reference: order.reference,
-            nextStatus: 'REFUND_PENDING',
+            nextStatus: 'REFUND_PENDING' as OrderStatus,
             note: note || `Manual refund verification started by ${actor} (Ref: ${externalReference})`,
             updatedBy: actor,
-          });
+          };
+          const step1 = durable ? await pgStore.updateAdminOrder(step1Params) : db.updateAdminOrder(step1Params);
           if (!step1.success) {
             return res.status(400).json({ success: false, error: step1.error });
           }
         }
-        const result = db.updateAdminOrder({
+        const finalParams = {
           reference: order.reference,
-          nextStatus: 'REFUNDED',
+          nextStatus: 'REFUNDED' as OrderStatus,
           note:
             note ||
             `Manual refund recorded as completed by ${actor}. External gateway ref: ${externalReference}`,
           updatedBy: actor,
-        });
+        };
+        const result = durable ? await pgStore.updateAdminOrder(finalParams) : db.updateAdminOrder(finalParams);
         if (!result.success) {
           return res.status(400).json({ success: false, error: result.error });
         }
@@ -2308,12 +2556,14 @@ apiRouter.get(
   '/admin/tickets',
   apiRateLimiter,
   requireAdmin(['owner', 'admin', 'customer_support', 'fulfilment_manager']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const status = typeof req.query.status === 'string' ? req.query.status : undefined;
       const priority = typeof req.query.priority === 'string' ? req.query.priority : undefined;
       const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-      const tickets = db.getSupportTickets({ status, priority, search });
+      const tickets = usePg()
+        ? await pgStore.getSupportTickets({ status, priority, search })
+        : db.getSupportTickets({ status, priority, search });
       res.json({ success: true, count: tickets.length, tickets });
     } catch (error: unknown) {
       sendInternalError(res, 'GET /admin/tickets', error);
@@ -2325,14 +2575,14 @@ apiRouter.post(
   '/admin/tickets',
   apiRateLimiter,
   requireAdmin(['owner', 'admin', 'customer_support', 'fulfilment_manager']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const parsed = adminCreateTicketSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
       }
       const { customerName, customerEmail, subject, message, category, priority, orderReference } = parsed.data;
-      const ticket = db.createSupportTicket({
+      const params = {
         customerName,
         customerEmail,
         subject,
@@ -2340,7 +2590,8 @@ apiRouter.post(
         category,
         priority,
         orderReference,
-      });
+      };
+      const ticket = usePg() ? await pgStore.createSupportTicket(params) : db.createSupportTicket(params);
       res.status(201).json({ success: true, ticket });
     } catch (error: unknown) {
       sendInternalError(res, 'POST /admin/tickets', error);
@@ -2352,14 +2603,14 @@ apiRouter.patch(
   '/admin/tickets/:id',
   apiRateLimiter,
   requireAdmin(['owner', 'admin', 'customer_support', 'fulfilment_manager']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const parsed = adminUpdateTicketSchema.safeParse(req.body || {});
       if (!parsed.success) {
         return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
       }
       const { status, priority, assignedToId, replyMessage } = parsed.data;
-      const result = db.updateSupportTicket({
+      const params = {
         id: req.params.id,
         status,
         priority,
@@ -2367,7 +2618,8 @@ apiRouter.patch(
         replyMessage,
         actorName: req.admin?.name || req.admin?.email || 'Support Agent',
         actorRole: req.admin?.role || 'customer_support',
-      });
+      };
+      const result = usePg() ? await pgStore.updateSupportTicket(params) : db.updateSupportTicket(params);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2383,9 +2635,9 @@ apiRouter.get(
   '/admin/promotions',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (_req: AdminRequest, res: Response) => {
+  async (_req: AdminRequest, res: Response) => {
     try {
-      const data = db.getAdminPromotions();
+      const data = usePg() ? await pgStore.getAdminPromotions() : db.getAdminPromotions();
       res.json({ success: true, ...data });
     } catch (error: unknown) {
       sendInternalError(res, 'GET /admin/promotions', error);
@@ -2397,7 +2649,7 @@ apiRouter.post(
   '/admin/promotions/coupons',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const parsed = adminCouponSchema.safeParse({
         ...req.body,
@@ -2407,10 +2659,10 @@ apiRouter.post(
       if (!parsed.success) {
         return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
       }
-      const result = db.createOrUpdateCoupon(
-        parsed.data,
-        req.admin?.email || 'Admin'
-      );
+      const actor = req.admin?.email || 'Admin';
+      const result = usePg()
+        ? await pgStore.createOrUpdateCoupon(parsed.data, actor)
+        : db.createOrUpdateCoupon(parsed.data, actor);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2425,9 +2677,12 @@ apiRouter.delete(
   '/admin/promotions/coupons/:code',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
-      const deleted = db.deleteCoupon(req.params.code, req.admin?.email || 'Admin');
+      const actor = req.admin?.email || 'Admin';
+      const deleted = usePg()
+        ? await pgStore.deleteCoupon(req.params.code, actor)
+        : db.deleteCoupon(req.params.code, actor);
       if (!deleted) {
         return res.status(404).json({ success: false, error: 'Coupon code not found' });
       }
@@ -2442,13 +2697,12 @@ apiRouter.patch(
   '/admin/promotions/banners/:id',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
-      const result = db.updatePromotionalBanner(
-        req.params.id,
-        req.body || {},
-        req.admin?.email || 'Admin'
-      );
+      const actor = req.admin?.email || 'Admin';
+      const result = usePg()
+        ? await pgStore.updatePromotionalBanner(req.params.id, req.body || {}, actor)
+        : db.updatePromotionalBanner(req.params.id, req.body || {}, actor);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2464,9 +2718,9 @@ apiRouter.get(
   '/admin/ad-offers',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (_req: AdminRequest, res: Response) => {
+  async (_req: AdminRequest, res: Response) => {
     try {
-      const offers = db.getAdminThirdPartyAds();
+      const offers = usePg() ? await pgStore.getAdminThirdPartyAds() : db.getAdminThirdPartyAds();
       res.json({ success: true, count: offers.length, offers });
     } catch (error: unknown) {
       sendInternalError(res, 'GET /admin/ad-offers', error);
@@ -2478,9 +2732,12 @@ apiRouter.post(
   '/admin/ad-offers',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
-      const result = db.saveThirdPartyAdOffer(req.body || {}, req.admin?.email || 'Admin');
+      const actor = req.admin?.email || 'Admin';
+      const result = usePg()
+        ? await pgStore.saveThirdPartyAdOffer(req.body || {}, actor)
+        : db.saveThirdPartyAdOffer(req.body || {}, actor);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2495,9 +2752,12 @@ apiRouter.delete(
   '/admin/ad-offers/:id',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
-      const deleted = db.deleteThirdPartyAdOffer(req.params.id, req.admin?.email || 'Admin');
+      const actor = req.admin?.email || 'Admin';
+      const deleted = usePg()
+        ? await pgStore.deleteThirdPartyAdOffer(req.params.id, actor)
+        : db.deleteThirdPartyAdOffer(req.params.id, actor);
       if (!deleted) {
         return res.status(404).json({ success: false, error: 'Ad offer not found' });
       }
@@ -2513,13 +2773,15 @@ apiRouter.get(
   '/admin/reports',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const rawType = typeof req.query.type === 'string' ? req.query.type : 'sales';
       const validTypes = ['sales', 'inventory', 'vat', 'abandoned_carts'] as const;
       const type = validTypes.includes(rawType as any) ? (rawType as any) : 'sales';
       const timeframe = typeof req.query.timeframe === 'string' ? req.query.timeframe : undefined;
-      const report = db.generateAdminReport({ type, timeframe });
+      const report = usePg()
+        ? await pgStore.generateAdminReport({ type, timeframe })
+        : db.generateAdminReport({ type, timeframe });
       res.json({ success: true, report });
     } catch (error: unknown) {
       sendInternalError(res, 'GET /admin/reports', error);
@@ -2531,12 +2793,12 @@ apiRouter.get(
   '/admin/reports/export',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const rawType = typeof req.query.type === 'string' ? req.query.type : 'sales';
       const validTypes = ['sales', 'inventory', 'vat', 'abandoned_carts'] as const;
       const type = validTypes.includes(rawType as any) ? (rawType as any) : 'sales';
-      const report = db.generateAdminReport({ type });
+      const report = usePg() ? await pgStore.generateAdminReport({ type }) : db.generateAdminReport({ type });
       const filename = `mevotech-${type}-${new Date().toISOString().slice(0, 10)}.csv`;
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -2552,9 +2814,10 @@ apiRouter.get(
   '/admin/settings',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (_req: AdminRequest, res: Response) => {
+  async (_req: AdminRequest, res: Response) => {
     try {
-      res.json({ success: true, settings: db.getSettings() });
+      const settings = usePg() ? await pgStore.getSettings() : db.getSettings();
+      res.json({ success: true, settings });
     } catch (error: unknown) {
       sendInternalError(res, 'GET /admin/settings', error);
     }
@@ -2565,9 +2828,12 @@ apiRouter.put(
   '/admin/settings',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
-      const result = db.updateStoreSettings(req.body || {}, req.admin?.email || 'Admin');
+      const actor = req.admin?.email || 'Admin';
+      const result = usePg()
+        ? await pgStore.updateStoreSettings(req.body || {}, actor)
+        : db.updateStoreSettings(req.body || {}, actor);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2583,9 +2849,9 @@ apiRouter.get(
   '/admin/staff',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (_req: AdminRequest, res: Response) => {
+  async (_req: AdminRequest, res: Response) => {
     try {
-      const staff = db.getStaffMembers();
+      const staff = usePg() ? await pgStore.getStaffMembers() : db.getStaffMembers();
       res.json({ success: true, count: staff.length, staff });
     } catch (error: unknown) {
       sendInternalError(res, 'GET /admin/staff', error);
@@ -2597,21 +2863,22 @@ apiRouter.post(
   '/admin/staff',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const parsed = adminStaffCreateSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
       }
       const { name, email, role, department, password } = parsed.data;
-      const result = db.createStaffMember({
+      const params = {
         name,
         email,
         role,
         department,
         password,
         actor: req.admin?.email || 'Admin',
-      });
+      };
+      const result = usePg() ? await pgStore.createStaffMember(params) : db.createStaffMember(params);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2626,21 +2893,22 @@ apiRouter.patch(
   '/admin/staff/:id',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const parsed = adminStaffUpdateSchema.safeParse(req.body || {});
       if (!parsed.success) {
         return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
       }
       const { role, status, department } = parsed.data;
-      const result = db.updateStaffMember({
+      const params = {
         id: req.params.id,
         role,
         status,
         department,
         actingStaffId: req.admin?.staffId || '',
         actor: req.admin?.email || 'Admin',
-      });
+      };
+      const result = usePg() ? await pgStore.updateStaffMember(params) : db.updateStaffMember(params);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2655,13 +2923,14 @@ apiRouter.delete(
   '/admin/staff/:id',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
-      const result = db.deleteStaffMember({
+      const params = {
         id: req.params.id,
         actingStaffId: req.admin?.staffId || '',
         actor: req.admin?.email || 'Admin',
-      });
+      };
+      const result = usePg() ? await pgStore.deleteStaffMember(params) : db.deleteStaffMember(params);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2677,9 +2946,9 @@ apiRouter.get(
   '/admin/security',
   apiRateLimiter,
   requireAdmin(),
-  (_req: AdminRequest, res: Response) => {
+  async (_req: AdminRequest, res: Response) => {
     try {
-      const posture = db.getAdminSecurityPosture();
+      const posture = usePg() ? await pgStore.getAdminSecurityPosture() : db.getAdminSecurityPosture();
       res.json({ success: true, posture });
     } catch (error: unknown) {
       sendInternalError(res, 'GET /admin/security', error);
@@ -2691,19 +2960,25 @@ apiRouter.post(
   '/admin/security/revoke-others',
   apiRateLimiter,
   requireAdmin(['owner', 'admin']),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
-      const revokedCount = revokeOtherAdminSessions(req.admin?.jti);
-      db.recordAuditLog({
+      const durable = usePg();
+      const revokedCount = durable
+        ? await revokeOtherAdminSessionsAsync(req.admin?.jti)
+        : revokeOtherAdminSessions(req.admin?.jti);
+      const log = {
         actor: req.admin?.email || 'Admin',
         role: req.admin?.role || 'owner',
         action: 'ADMIN_SESSIONS_REVOKED',
         targetType: 'SECURITY',
         targetId: 'all_other_sessions',
-        category: 'security',
-        severity: 'warning',
+        category: 'security' as const,
+        severity: 'warning' as const,
         details: `Revoked ${revokedCount} other active administrator session(s).`,
-      });
+      };
+      if (durable) await pgStore.recordAuditLog(log);
+      else db.recordAuditLog(log);
+
       res.json({ success: true, revokedCount });
     } catch (error: unknown) {
       sendInternalError(res, 'POST /admin/security/revoke-others', error);
@@ -2715,18 +2990,19 @@ apiRouter.post(
   '/admin/security/change-password',
   apiRateLimiter,
   requireAdmin(),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const parsed = adminChangePasswordSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
       }
       const { currentPassword, newPassword } = parsed.data;
-      const result = db.changeStaffPassword({
+      const params = {
         staffId: req.admin?.staffId || 'staff_owner_1',
         currentPassword,
         newPassword,
-      });
+      };
+      const result = usePg() ? await pgStore.changeStaffPassword(params) : db.changeStaffPassword(params);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2742,13 +3018,13 @@ apiRouter.get(
   '/admin/audit-logs',
   apiRateLimiter,
   requireAdmin(),
-  (req: AdminRequest, res: Response) => {
+  async (req: AdminRequest, res: Response) => {
     try {
       const category = typeof req.query.category === 'string' ? req.query.category : undefined;
       const severity = typeof req.query.severity === 'string' ? req.query.severity : undefined;
       const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : undefined;
 
-      let logs = db.getAuditLogs();
+      let logs = usePg() ? await pgStore.getAuditLogs() : db.getAuditLogs();
       if (category && category !== 'ALL') {
         logs = logs.filter((l) => l.category === category);
       }

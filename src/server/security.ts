@@ -1,8 +1,13 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { type ClientRateLimitInfo, type IncrementResponse, type Options, type Store } from 'express-rate-limit';
 import { StaffRole } from '../types';
+import {
+  hasDurableRuntimeBeenActivated,
+  isDurablePersistenceActive,
+  queryPg,
+} from './persistence/runtime';
 
 export function getRuntimeEnvironment(): string {
   return (process.env.NODE_ENV ?? '').trim().toLowerCase();
@@ -228,6 +233,156 @@ export function getAdminSessionStats(): { activeCount: number; revokedCount: num
 }
 
 /**
+ * Durable PostgreSQL-backed admin session registry for cross-instance revocation & verification.
+ * Falls back to in-memory registry strictly inside development/test when durable persistence is not active;
+ * fails closed outside explicit development/test when database connectivity is unavailable.
+ */
+export async function signAdminTokenAsync(params: {
+  staffId: string;
+  email: string;
+  name: string;
+  role: StaffRole;
+}): Promise<string> {
+  if (!isDurablePersistenceActive()) {
+    if (isProductionMode()) {
+      throw new Error('[SECURITY] Durable PostgreSQL session store required outside development/test.');
+    }
+    return signAdminToken(params);
+  }
+
+  const jti = `adm_jti_${crypto.randomBytes(16).toString('hex')}`;
+  const ttlMs = 12 * 60 * 60 * 1000;
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + ttlMs);
+
+  await queryPg(
+    `INSERT INTO admin_sessions (jti, staff_id, email, issued_at, expires_at)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [jti, params.staffId, params.email.toLowerCase(), now, expiresAt]
+  );
+
+  return jwt.sign(
+    {
+      staffId: params.staffId,
+      email: params.email,
+      name: params.name,
+      role: params.role,
+      jti,
+      tokenType: 'admin',
+    },
+    ADMIN_JWT_SECRET,
+    { expiresIn: '12h' }
+  );
+}
+
+export async function verifyAdminTokenAsync(token: string): Promise<AdminJwtPayload | null> {
+  if (!isDurablePersistenceActive()) {
+    if (isProductionMode()) {
+      return null;
+    }
+    return verifyAdminToken(token);
+  }
+
+  try {
+    const decoded = jwt.verify(token, ADMIN_JWT_SECRET) as AdminJwtPayload;
+    if (!decoded || decoded.tokenType !== 'admin' || !decoded.jti || !decoded.staffId) {
+      return null;
+    }
+
+    const res = await queryPg<{
+      jti: string;
+      staff_id: string;
+      expires_at: Date;
+      revoked_at: Date | null;
+    }>(
+      `SELECT jti, staff_id, expires_at, revoked_at
+       FROM admin_sessions
+       WHERE jti = $1
+       LIMIT 1`,
+      [decoded.jti]
+    );
+    const row = res.rows[0];
+    if (!row || row.revoked_at !== null || new Date(row.expires_at).getTime() <= Date.now()) {
+      return null;
+    }
+    if (row.staff_id !== decoded.staffId) {
+      return null;
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+export async function revokeAdminTokenAsync(jti: string, reason = 'logout'): Promise<void> {
+  if (!jti) return;
+  revokeAdminToken(jti);
+  if (!isDurablePersistenceActive()) return;
+  await queryPg(
+    `UPDATE admin_sessions
+     SET revoked_at = NOW(), revoke_reason = $2
+     WHERE jti = $1 AND revoked_at IS NULL`,
+    [jti, reason]
+  );
+}
+
+export async function revokeOtherAdminSessionsAsync(keepJti?: string): Promise<number> {
+  if (!isDurablePersistenceActive()) {
+    return revokeOtherAdminSessions(keepJti);
+  }
+  const res = await queryPg<{ jti: string }>(
+    `UPDATE admin_sessions
+     SET revoked_at = NOW(), revoke_reason = 'revoke_other_sessions'
+     WHERE revoked_at IS NULL
+       AND ($1::text IS NULL OR jti <> $1)
+     RETURNING jti`,
+    [keepJti ?? null]
+  );
+  for (const row of res.rows) {
+    revokeAdminToken(row.jti);
+  }
+  return res.rowCount ?? res.rows.length;
+}
+
+export async function revokeAdminSessionsForStaffAsync(
+  staffId: string,
+  reason = 'staff_status_or_removal'
+): Promise<number> {
+  if (!staffId) return 0;
+  if (!isDurablePersistenceActive()) {
+    return revokeAdminSessionsForStaff(staffId);
+  }
+  const res = await queryPg<{ jti: string }>(
+    `UPDATE admin_sessions
+     SET revoked_at = NOW(), revoke_reason = $2
+     WHERE staff_id = $1 AND revoked_at IS NULL
+     RETURNING jti`,
+    [staffId, reason]
+  );
+  for (const row of res.rows) {
+    revokeAdminToken(row.jti);
+  }
+  return res.rowCount ?? res.rows.length;
+}
+
+export async function getAdminSessionStatsAsync(): Promise<{ activeCount: number; revokedCount: number }> {
+  if (!isDurablePersistenceActive()) {
+    return getAdminSessionStats();
+  }
+  const res = await queryPg<{ active_count: string; revoked_count: string }>(
+    `SELECT
+       COUNT(*) FILTER (WHERE revoked_at IS NULL AND expires_at > NOW())::text AS active_count,
+       COUNT(*) FILTER (WHERE revoked_at IS NOT NULL)::text AS revoked_count
+     FROM admin_sessions`
+  );
+  const row = res.rows[0];
+  return {
+    activeCount: Number(row?.active_count || 0),
+    revokedCount: Number(row?.revoked_count || 0),
+  };
+}
+
+/**
  * Timing-safe string secret check via SHA-256 digest equality (prevents length/timing side channels).
  */
 export function timingSafeCompareSecret(candidate: string, expected: string): boolean {
@@ -339,55 +494,194 @@ export function verifyHmacSha256Signature(
 }
 
 /**
- * Rate Limiting Middleware Configurations
+ * Shared PostgreSQL-backed express-rate-limit Store.
+ * Ensures multiple backend instances enforce identical brute-force and abuse limits via `rate_limit_entries`.
+ * Outside explicit development/test, refuses silent fallback to process-local memory if DB is unavailable.
  */
+export class PostgresRateLimitStore implements Store {
+  public readonly prefix: string;
+  public readonly localKeys = false;
+  private readonly strictFailClosed: boolean;
+  private windowMs: number;
+  private localFallback = new Map<string, { hits: number; resetMs: number }>();
 
-// 1. Strict rate limit on authentication endpoints (Login, Register) - 15 requests per 15 minutes per IP
-export const authRateLimiter = rateLimit({
+  constructor(
+    namespace: string,
+    defaultWindowMs = 15 * 60 * 1000,
+    options: { strictFailClosed?: boolean } = {}
+  ) {
+    this.prefix = `rl:${namespace}:`;
+    this.windowMs = defaultWindowMs;
+    this.strictFailClosed = options.strictFailClosed ?? true;
+  }
+
+  init(options: Options): void {
+    this.windowMs = options.windowMs;
+  }
+
+  private namespacedKey(key: string): string {
+    return `${this.prefix}${key}`;
+  }
+
+  private shouldFailClosedWithoutDb(): boolean {
+    return isProductionMode() && (this.strictFailClosed || hasDurableRuntimeBeenActivated());
+  }
+
+  async get(key: string): Promise<ClientRateLimitInfo | undefined> {
+    const namespaced = this.namespacedKey(key);
+    if (!isDurablePersistenceActive()) {
+      if (this.shouldFailClosedWithoutDb()) {
+        throw new Error('[SECURITY] Durable PostgreSQL rate-limit store unavailable in production/staging.');
+      }
+      const entry = this.localFallback.get(namespaced);
+      if (!entry || entry.resetMs <= Date.now()) return undefined;
+      return { totalHits: entry.hits, resetTime: new Date(entry.resetMs) };
+    }
+
+    const res = await queryPg<{ hits: number; reset_at: Date }>(
+      `SELECT hits, reset_at FROM rate_limit_entries WHERE key = $1 AND reset_at > NOW() LIMIT 1`,
+      [namespaced]
+    );
+    const row = res.rows[0];
+    if (!row) return undefined;
+    return {
+      totalHits: Number(row.hits),
+      resetTime: new Date(row.reset_at),
+    };
+  }
+
+  async increment(key: string): Promise<IncrementResponse> {
+    const namespaced = this.namespacedKey(key);
+    const nextReset = new Date(Date.now() + this.windowMs);
+
+    if (!isDurablePersistenceActive()) {
+      if (this.shouldFailClosedWithoutDb()) {
+        throw new Error('[SECURITY] Durable PostgreSQL rate-limit store unavailable in production/staging.');
+      }
+      const now = Date.now();
+      const existing = this.localFallback.get(namespaced);
+      if (!existing || existing.resetMs <= now) {
+        const created = { hits: 1, resetMs: now + this.windowMs };
+        this.localFallback.set(namespaced, created);
+        return { totalHits: 1, resetTime: new Date(created.resetMs) };
+      }
+      existing.hits += 1;
+      return { totalHits: existing.hits, resetTime: new Date(existing.resetMs) };
+    }
+
+    const res = await queryPg<{ hits: number; reset_at: Date }>(
+      `INSERT INTO rate_limit_entries (key, hits, reset_at)
+       VALUES ($1, 1, $2)
+       ON CONFLICT (key) DO UPDATE SET
+         hits = CASE
+           WHEN rate_limit_entries.reset_at <= NOW() THEN 1
+           ELSE rate_limit_entries.hits + 1
+         END,
+         reset_at = CASE
+           WHEN rate_limit_entries.reset_at <= NOW() THEN EXCLUDED.reset_at
+           ELSE rate_limit_entries.reset_at
+         END
+       RETURNING hits, reset_at`,
+      [namespaced, nextReset]
+    );
+    const row = res.rows[0];
+    return {
+      totalHits: Number(row.hits),
+      resetTime: new Date(row.reset_at),
+    };
+  }
+
+  async decrement(key: string): Promise<void> {
+    const namespaced = this.namespacedKey(key);
+    if (!isDurablePersistenceActive()) {
+      if (isProductionMode()) return;
+      const existing = this.localFallback.get(namespaced);
+      if (existing && existing.hits > 0) existing.hits -= 1;
+      return;
+    }
+
+    await queryPg(
+      `UPDATE rate_limit_entries
+       SET hits = GREATEST(0, hits - 1)
+       WHERE key = $1 AND reset_at > NOW()`,
+      [namespaced]
+    );
+  }
+
+  async resetKey(key: string): Promise<void> {
+    const namespaced = this.namespacedKey(key);
+    if (!isDurablePersistenceActive()) {
+      this.localFallback.delete(namespaced);
+      return;
+    }
+    await queryPg(`DELETE FROM rate_limit_entries WHERE key = $1`, [namespaced]);
+  }
+
+  async resetAll(): Promise<void> {
+    if (!isDurablePersistenceActive()) {
+      this.localFallback.clear();
+      return;
+    }
+    await queryPg(`DELETE FROM rate_limit_entries WHERE key LIKE $1`, [`${this.prefix}%`]);
+  }
+}
+
+export function createSharedRateLimiter(params: {
+  namespace: string;
+  windowMs: number;
+  max: number;
+  errorMessage: string;
+  strictFailClosed?: boolean;
+}) {
+  return rateLimit({
+    windowMs: params.windowMs,
+    max: params.max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    passOnStoreError: false,
+    store: new PostgresRateLimitStore(params.namespace, params.windowMs, {
+      strictFailClosed: params.strictFailClosed ?? false,
+    }),
+    message: {
+      success: false,
+      error: params.errorMessage,
+    },
+  });
+}
+
+// 1. Strict rate limit on authentication endpoints (Login, Register) - 20 requests per 15 minutes per IP
+export const authRateLimiter = createSharedRateLimiter({
+  namespace: 'auth',
   windowMs: 15 * 60 * 1000,
   max: 20,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error: 'Too many authentication attempts from this IP address. Please wait 15 minutes before trying again (Brute-force protection).',
-  },
+  errorMessage:
+    'Too many authentication attempts from this IP address. Please wait 15 minutes before trying again (Brute-force protection).',
 });
 
 // 2. Checkout / Order reservation rate limit - 40 requests per 15 minutes per IP
-export const checkoutRateLimiter = rateLimit({
+export const checkoutRateLimiter = createSharedRateLimiter({
+  namespace: 'checkout',
   windowMs: 15 * 60 * 1000,
   max: 40,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error: 'Too many order or reservation requests. Please try again in a few moments (Anti-hoarding protection).',
-  },
+  errorMessage:
+    'Too many order or reservation requests. Please try again in a few moments (Anti-hoarding protection).',
 });
 
 // 3. Strict rate limit on every form that sends emails (Newsletter, Contact form, Price drop alerts, Order lookup) - 5 requests per 10 minutes
-export const emailFormRateLimiter = rateLimit({
+export const emailFormRateLimiter = createSharedRateLimiter({
+  namespace: 'email_form',
   windowMs: 10 * 60 * 1000,
   max: 5,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error: 'Too many submissions for this email service from this IP. Please wait 10 minutes before submitting again (Spam & Email Relay Protection).',
-  },
+  errorMessage:
+    'Too many submissions for this email service from this IP. Please wait 10 minutes before submitting again (Spam & Email Relay Protection).',
 });
 
 // 4. General API rate limiter - 600 requests per 15 minutes
-export const apiRateLimiter = rateLimit({
+export const apiRateLimiter = createSharedRateLimiter({
+  namespace: 'api',
   windowMs: 15 * 60 * 1000,
   max: 600,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error: 'API rate limit exceeded. Please throttle requests.',
-  },
+  errorMessage: 'API rate limit exceeded. Please throttle requests.',
 });
 
 /**

@@ -15,6 +15,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mevo_ci_user
+          POSTGRES_PASSWORD: mevo_ci_password
+          POSTGRES_DB: mevotech_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U mevo_ci_user -d mevotech_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      SQL_HOST: 127.0.0.1
+      SQL_PORT: 5432
+      SQL_USER: mevo_ci_user
+      SQL_PASSWORD: mevo_ci_password
+      SQL_DB_NAME: mevotech_ci
+
     steps:
       - name: Check out repository
         uses: actions/checkout@v4

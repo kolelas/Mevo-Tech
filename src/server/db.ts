@@ -5446,6 +5446,33 @@ class Database {
     });
     return true;
   }
+  public getSeedSnapshot() {
+    const reviewsList: ProductReview[] = [];
+    for (const list of this.reviews.values()) {
+      for (const r of list) reviewsList.push({ ...r });
+    }
+    return {
+      products: Array.from(this.products.values()).map((p) => ({ ...p })),
+      coupons: Array.from(this.coupons.values()).map((c) => ({ ...c })),
+      promotions: Array.from(this.promotionalBanners.values()).map((b) => ({ ...b })),
+      reviews: reviewsList,
+      thirdPartyAds: Array.from(this.thirdPartyAds.values()).map((a) => ({ ...a })),
+      staffMembers: Array.from(this.staff.values()).map((s) => ({
+        account: { ...s.account },
+        passwordHash: s.passwordHash,
+      })),
+      customers: Array.from(this.customers.values()).map((c) => ({
+        account: { ...c.account },
+        passwordHash: c.passwordHash,
+      })),
+      orders: Array.from(this.orders.values()).map((o) => ({ ...o })),
+      abandonedCarts: Array.from(this.abandonedCarts.values()).map((a) => ({ ...a })),
+      supportTickets: Array.from(this.supportTickets.values()).map((t) => ({ ...t })),
+      customerBehaviors: this.customerBehaviors.map((e) => ({ ...e })),
+      settings: { ...this.settings },
+      shippingMethods: this.shippingMethods.map((m) => ({ ...m })),
+    };
+  }
 }
 
 export const db = new Database();

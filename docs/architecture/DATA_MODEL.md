@@ -1,111 +1,65 @@
 # MEVO TECH — Data Model Specification
 
 **Last Updated:** `2026-12-26`  
-**Sources Inspected:** `src/types/index.ts`, `firebase-blueprint.json`, `src/server/db.ts`
+**Sources Inspected:** `src/types/index.ts`, `src/db/schema.ts`, `drizzle/0000_batch2_durable_schema.sql`, `src/server/persistence/postgresStore.ts`, `firebase-blueprint.json`
 
 ---
 
-## 1. Current As-Built Entities (In-Memory & Blueprint)
+## 1. Authoritative Relational Schema (Batch 2 — PostgreSQL / Cloud SQL)
 
-### Active In-Memory Stores (`src/server/db.ts`)
-`products`, `orders`, `reservations`, `stockMovements`, `auditLogs`, `priceAlerts`, `abandonedCarts`, `customers`, `staff`, `supportTickets`, `claimedAdminAuth`, `reviews`, `coupons`, `promotionalBanners`, `thirdPartyAds`, `customerBehaviors`, `sessionCustomerLinks`, `settings`, `shippingMethods`.
+Batch 2 replaces the volatile in-memory `Map`/array stores for server runtime persistence with **23 durable PostgreSQL tables** defined in `src/db/schema.ts` and `drizzle/0000_batch2_durable_schema.sql`:
 
-### Current `firebase-blueprint.json` Collections
-| Path | Blueprint Entity | Notes / Drift |
+| Table | Primary Key / Unique Constraints | Purpose & Concurrency Model |
 |---|---|---|
-| `/products/{productId}` | `Product` | Models `onHand`, `reserved` ("Sandton depot"); missing supplier mapping, FX cost, margin, override lock fields. |
-| `/orders/{orderId}` | `Order` | Single currency (`ZAR`); missing supplier PO linkage, multi-supplier split fulfilment, customs/Incoterms snapshot. |
-| `/customers/{customerId}` | `Customer` | Stores `id`, `email`, `name`, `phone`, `emailVerified`, `status`, `createdAt`. |
-| `/coupons/{couponCode}` | `Coupon` | `PERCENTAGE` or `FIXED_CENTS`, `minOrderCents`, `usageCount`. |
-| `/priceAlerts/{alertId}` | `PriceAlert` | Drop alerts; needs strict owner/email verification. |
-| `/settings/store` | `StoreSettings` | Missing FX spread, default margin floor, pricing automation flags, international tax mode. |
+| `products` | `id` (PK), `slug` (UNIQUE), `sku` (UNIQUE) | Product catalogue, integer-cent ZAR pricing, variants JSONB, `on_hand_quantity`, `reserved_quantity`. Locked via `SELECT ... ORDER BY id FOR UPDATE` during checkout & stock mutation. |
+| `orders` | `id` (PK), `reference` (UNIQUE), `user_id` FK (`ON DELETE SET NULL`) | Server-verified order headers, immutable item snapshots JSONB, ZAR + 15% VAT breakdown, courier tracking, status history, and payment attempts summary. `user_id` clears cleanly on POPIA erasure while keeping anonymized financial ledger integrity. |
+| `reservations` | `id` (PK) | 15-minute checkout stock holds (`ACTIVE`, `CONVERTED`, `RELEASED`, `EXPIRED`) linked by `session_id` / `order_reference`; swept atomically by `reapExpiredReservations()`. |
+| `stock_movements` | `id` (PK) | Ledger of every inventory change (`RECEIPT`, `RESERVATION`, `RELEASE`, `DEDUCTION`, `ADJUSTMENT`, `DAMAGE`, `RETURN`) with before/after quantities and actor. |
+| `users` | `uid` (PK), `email` (UNIQUE) | Customer profiles, bcrypt `$2a$`/`$2b$` password hashes (`password_hash`), CSPRNG OTP (`verification_code`, `verification_code_expires_at`, `verification_attempts`, `verified_at`), status (`active`, `restricted`, `blocked`), favourites, and default shipping address JSONB. |
+| `staff_members` | `id` (PK), `email` (UNIQUE) | Admin & support directory with RBAC `role`, live `status` (`active`, `suspended`, `inactive`), and bcrypt `password_hash`. |
+| `admin_bootstrap_config` | `id` (PK = `'default'`) | Atomic one-time first-admin claim row (`ON CONFLICT (id) DO NOTHING RETURNING id`) preventing concurrent bootstrap races. |
+| `admin_sessions` | `jti` (PK) | Cross-instance admin JWT session revocation registry (`staff_id`, `role`, `expires_at`, `revoked_at`, `revoke_reason`). |
+| `webhook_idempotency` | `id` (serial PK), `event_key` (UNIQUE) | Cross-instance webhook deduplication & 60-second lease takeover ledger (`CLAIMED` / `PROCESSED`, `claim_token`, `lease_expires_at`). |
+| `payment_attempts` | `id` (PK) | Auditable payment initiation and webhook attempt history indexed by `order_reference` and `provider`. |
+| `rate_limit_entries` | `key` (PK) | Shared multi-instance sliding/fixed-window rate-limit counter (`count`, `reset_at`) powering `PostgresRateLimitStore`. |
+| `coupons` | `code` (PK) | Server-authoritative promo coupons (`PERCENTAGE` / `FIXED_CENTS`, min spend, expiry, `usage_count`, `max_uses`). |
+| `promotions` | `id` (PK) | Active promotional campaign banners linked to categories and discount codes. |
+| `third_party_ads` | `id` (PK) | Targeted non-competing software/support partner ad offers and behavioral signals. |
+| `abandoned_carts` | `id` (PK), `recovery_token` (UNIQUE) | Live/abandoned checkout recovery records, tokenized recovery links, and reminder cooldown history. |
+| `price_alerts` | `id` (PK) | Customer drop-alert targets (`customer_id`, `email`, `product_id`, `target_price_cents`, `status`). |
+| `reviews` | `id` (PK), `product_id` | Verified and storefront product reviews. |
+| `support_tickets` | `id` (PK), `reference` (UNIQUE) | Customer inquiries, RMA tickets, staff assignments, and message threads. |
+| `customer_behavior_events` | `id` (PK) | Telemetry events for recommendations and tendency scoring (`customer_id`, `session_id`, `type`). |
+| `newsletter_subscribers` | `id` (serial PK), `email` (UNIQUE) | Deduplicated newsletter subscriptions. |
+| `audit_logs` | `id` (PK) | Security, payment, auth, inventory, and POPIA audit trail indexed by `timestamp` and `category`. |
+| `store_settings` | `id` (PK = `'default'`) | Store branding, 15% VAT setting, free-shipping threshold, gateway toggles, and maintenance flag. |
+| `shipping_methods` | `id` (PK) | Shipping tiers (`standard`, `express`, `economy`), integer-cent pricing, and delivery windows. |
 
-### Noticeable Type-vs-Blueprint Mismatches
-- `src/types/index.ts` uses `onHandQuantity` / `reservedQuantity` / `isFeatured` while `firebase-blueprint.json` declares `onHand` / `reserved` / `featured`.
-- Many active backend entities (`abandonedCarts`, `supportTickets`, `staff`, `thirdPartyAds`, `customerBehaviors`, `auditLogs`, `reviews`) are **not yet declared** in `firebase-blueprint.json`.
+### Key ACID Transactions Implemented (`src/server/persistence/postgresStore.ts`)
+1. `createOrderWithReservationTx`: Locks requested `products` `ORDER BY id FOR UPDATE`, validates available stock, updates `reserved_quantity` and inserts `reservations` + `orders` + `audit_logs` + recovers matching `abandoned_carts` inside one rollback-safe transaction.
+2. `processWebhookTransitionTx`: Locks `orders` `FOR UPDATE`, executes `canTransitionOrderStatus`, appends `payment_attempts`, and when transitioning to `PAID`, deducts `on_hand_quantity` + `reserved_quantity`, records `stock_movements` (`DEDUCTION`), marks `reservations` `CONVERTED`, and writes `audit_logs` inside one transaction.
+3. `claimAdminBootstrap`: Claims `admin_bootstrap_config` atomically (`ON CONFLICT DO NOTHING`) and creates/updates the `owner` staff record in one transaction.
+4. `deleteCustomerAccount`: Deletes the `users` row, scrubs PII on linked `orders` (`user_id = NULL`, `customer_email = 'anonymized@mevotech.co.za'`), clears `abandoned_carts` and `price_alerts`, and logs `POPIA_ACCOUNT_DELETED`.
 
 ---
 
-## 2. Target Dropshipping & Hybrid Pricing Entities (Planned)
+## 2. Target Dropshipping & Hybrid Pricing Entities (Planned — Batch 3+)
 
-> **Rule Compliance:** Zero MEVO TECH-owned warehouse inventory (`onHandQuantity` / `reservedQuantity` / `StockMovement` to be deprecated in favor of supplier-reported availability once supplier batch starts).
+> **Rule Compliance:** Once Batch 3 supplier onboarding begins, warehouse `onHandQuantity` / `reservedQuantity` fields will be supplemented/replaced by supplier-reported availability (`SupplierProductLink`, `SupplierOrderFulfilment`) while maintaining zero MEVO TECH-owned warehouse inventory.
 
-### `Supplier` (`suppliers/{supplierId}`)
-- `id`: string (e.g., `cjdropshipping`, `bigbuy`)
-- `displayName`: string
-- `region`: string (`CN`, `EU`, `US`, `GLOBAL`)
-- `adapterKey`: string
-- `status`: `'planned' | 'sandbox' | 'active' | 'disabled'`
-- `supportedDestinations`: string[] (ISO-3166-1 alpha-2 country codes)
-- `supportsDirectTracking`: boolean
-- `supportsCancellation`: boolean
-- `lastHealthCheckAt`: ISO string | null
-- *No secrets/API keys stored in database documents — env/Secret Manager only.*
+### `Supplier` (`suppliers`) *(Planned Batch 3)*
+- `id` (`cjdropshipping`, `bigbuy`), `displayName`, `region` (`CN`, `EU`, `US`, `GLOBAL`), `adapterKey`, `status` (`'planned' | 'sandbox' | 'active' | 'disabled'`), `supportedDestinations` (ISO-3166-1 alpha-2), `supportsDirectTracking`, `supportsCancellation`, `lastHealthCheckAt`.
+- *No secrets/API keys stored in database tables — env/Secret Manager only.*
 
-### `SupplierProductLink` (`supplierLinks/{linkId}`)
-- `id`, `productId`, `variantId` (optional)
-- `supplierId`, `supplierProductId`, `supplierSku`, `supplierVariantId`
-- `supplierCostMinor`: integer minor units in `supplierCurrency`
-- `supplierCurrency`: ISO-4217 code (`USD`, `EUR`, `CNY`, etc.)
-- `supplierAvailability`: `'in_stock' | 'low_stock' | 'out_of_stock' | 'unknown'`
-- `supplierReportedQty`: number | null (never fabricated; `null` when supplier omits exact count)
-- `estimatedDispatchHours`: number | null
-- `hsCode`: string | null (requires customs/human confirmation before treating as authoritative)
-- `lastSyncedAt`: ISO string
-- `syncError`: string | null
+### `SupplierProductLink` (`supplier_product_links`) *(Planned Batch 3)*
+- `id`, `productId`, `variantId`, `supplierId`, `supplierProductId`, `supplierSku`, `supplierVariantId`, `supplierCostMinor`, `supplierCurrency`, `supplierAvailability` (`'in_stock' | 'low_stock' | 'out_of_stock' | 'unknown'`), `supplierReportedQty` (never fabricated; nullable), `estimatedDispatchHours`, `hsCode`, `lastSyncedAt`, `syncError`.
 
-### `ProductPricingRule` (`products/{productId}` embedded or `pricingRules/{productId}`)
-- `pricingMode`: `'manual' | 'auto_recommend' | 'auto_apply'`
-- `manualPriceLocked`: boolean (**invariant:** when `true`, automation MUST NEVER overwrite `retailPriceMinor`)
-- `manualLockReason`: string | null
-- `manualLockedByStaffId`: string | null
-- `manualLockedAt`: ISO string | null
-- `marginFloorPercent`: number (minimum gross margin floor)
-- `targetMarginPercent`: number
-- `fxRateSnapshot`: `{ base: string; quote: string; rate: number; source: string; fetchedAt: string; spreadBufferPercent: number } | null`
-- `estimatedLandedCostMinor`: integer | null
-- `landedCostConfidence`: `'complete' | 'partial_estimates' | 'incomplete'` (**invariant:** never advertise "guaranteed margin" unless `'complete'`)
-- `recommendedPriceMinor`: integer | null
-- `unprofitableAlertActive`: boolean
-- `lastEvaluatedAt`: ISO string
+### `ProductPricingRule` & `PriceChangeHistory` *(Planned Batch 3)*
+- `pricingMode` (`'manual' | 'auto_recommend' | 'auto_apply'`), `manualPriceLocked` (**invariant:** automation MUST NEVER overwrite manually locked retail prices), `marginFloorPercent`, `targetMarginPercent`, `fxRateSnapshot`, `estimatedLandedCostMinor`, `landedCostConfidence` (`'complete' | 'partial_estimates' | 'incomplete'`), `recommendedPriceMinor`, `unprofitableAlertActive`.
 
-### `PriceChangeHistory` (`priceHistory/{entryId}`)
-- `id`, `productId`, `variantId`
-- `previousPriceMinor`, `newPriceMinor`, `currency`
-- `trigger`: `'manual_admin' | 'auto_approved_rule' | 'supplier_cost_change' | 'fx_rate_change' | 'promotion'`
-- `actorId` (staff ID or `'pricing_engine'`)
-- `reason`: string
-- `costSnapshotMinor`: integer | null
-- `estimatedMarginPercent`: number | null
-- `createdAt`: ISO string
+### `FxRateSnapshot` & `DestinationTaxRule` *(Planned Batch 3)*
+- `pair` (e.g. `USD_ZAR`), `rate`, `provider`, `referenceDate`, `fetchedAt`, `staleAfterMs`.
+- `countryCode` (ISO-3166-1 alpha-2), `vatRatePercent` (nullable — never assume global 15%), `dutyLookupMode`, `verifiedByHuman`.
 
-### `FxRateSnapshot` (`fxRates/{pair}`)
-- `pair`: string (e.g., `USD_ZAR`, `EUR_ZAR`)
-- `rate`: number
-- `provider`: string (e.g., `frankfurter_v2`)
-- `referenceDate`: YYYY-MM-DD (central bank reference date)
-- `fetchedAt`: ISO string
-- `staleAfterMs`: number
-
-### `SupplierOrderFulfilment` (`orders/{orderId}/fulfilments/{fulfilmentId}`)
-- `id`, `orderId`, `supplierId`
-- `supplierOrderId`: string | null (null until confirmed by supplier API)
-- `paymentVerifiedAt`: ISO string (**hard invariant:** non-null before any supplier submission)
-- `paymentVerificationEvidence`: `{ provider: string; providerTxnId: string; webhookVerified: boolean; amountMatches: boolean }`
-- `status`: `'awaiting_payment' | 'ready_to_submit' | 'submitted' | 'confirmed' | 'shipped' | 'delivered' | 'cancelled' | 'failed_submission'`
-- `idempotencyKey`: string (unique)
-- `carrierName`: string | null
-- `trackingNumber`: string | null
-- `trackingUrl`: string | null
-- `incoterms`: `'DDP' | 'DAP' | 'DDU' | 'TBD'`
-- `retryCount`: number
-- `lastError`: string | null
-- `updatedAt`: ISO string
-
-### `DestinationTaxRule` (`taxRules/{countryCode}`)
-- `countryCode`: ISO-3166-1 alpha-2 (`ZA`, etc.)
-- `vatRatePercent`: number | null (never assume global 15%)
-- `dutyLookupMode`: `'broker_verified' | 'category_estimate' | 'unknown_customer_payable'`
-- `complianceNotes`: string
-- `verifiedByHuman`: boolean
-- `lastReviewedAt`: ISO string | null
+### `SupplierOrderFulfilment` *(Planned Batch 3)*
+- `id`, `orderId`, `supplierId`, `supplierOrderId`, `paymentVerifiedAt` (**hard invariant:** non-null before any supplier submission), `paymentVerificationEvidence`, `status`, `idempotencyKey`, `carrierName`, `trackingNumber`, `trackingUrl`, `incoterms` (`'DDP' | 'DAP' | 'DDU' | 'TBD'`).

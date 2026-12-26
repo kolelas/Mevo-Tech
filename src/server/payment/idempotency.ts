@@ -1,5 +1,7 @@
 import crypto from 'crypto';
 import { Order, PaymentProvider } from '../../types';
+import { isDurablePersistenceActive, queryPg, withPgTransaction } from '../persistence/runtime';
+import { getPaymentProvider } from './index';
 
 export type WebhookIdempotencyState = 'CLAIMED' | 'PROCESSED';
 
@@ -12,6 +14,7 @@ export interface WebhookIdempotencyRecord {
   providerTransactionId?: string;
   outcomeStatus?: string;
   claimedAtMs: number;
+  leaseExpiresAtMs?: number;
   processedAtMs?: number;
 }
 
@@ -20,6 +23,7 @@ export type WebhookClaimResult =
       acquired: true;
       claimToken: string;
       state: 'CLAIMED';
+      recoveredStaleLease?: boolean;
     }
   | {
       acquired: false;
@@ -28,13 +32,27 @@ export type WebhookClaimResult =
       record?: WebhookIdempotencyRecord;
     };
 
+export function buildWebhookIdempotencyKey(params: {
+  provider: PaymentProvider;
+  providerTransactionId: string;
+  status: string;
+  orderReference: string;
+}): string {
+  return [
+    params.provider.toLowerCase(),
+    params.orderReference.trim().toUpperCase(),
+    params.providerTransactionId.trim(),
+    params.status.trim().toUpperCase(),
+  ].join(':');
+}
+
 /**
  * In-memory atomic claim/commit/release webhook idempotency ledger.
  *
  * Durability disclosure:
  * - `isDurable === false`: Records live only in process memory and are lost on restart or horizontal scaling.
  * - Live payment webhook/initiation endpoints outside explicit `development`/`test` must fail closed until a
- *   durable unique-constraint store (PostgreSQL / Firestore with Admin IAM) is provisioned.
+ *   durable unique-constraint store (PostgreSQL) is provisioned and live payment credentials are verified.
  */
 export class WebhookIdempotencyLedger {
   public readonly isDurable = false;
@@ -46,18 +64,9 @@ export class WebhookIdempotencyLedger {
     status: string;
     orderReference: string;
   }): string {
-    return [
-      params.provider.toLowerCase(),
-      params.orderReference.trim().toUpperCase(),
-      params.providerTransactionId.trim(),
-      params.status.trim().toUpperCase(),
-    ].join(':');
+    return buildWebhookIdempotencyKey(params);
   }
 
-  /**
-   * Atomically claims an event key before any order or payment state transition is attempted.
-   * Rejects both already-committed replays and concurrent in-flight duplicates.
-   */
   claim(
     key: string,
     metadata?: {
@@ -91,6 +100,7 @@ export class WebhookIdempotencyLedger {
     }
 
     const claimToken = crypto.randomBytes(16).toString('hex');
+    const now = Date.now();
     const record: WebhookIdempotencyRecord = {
       key: cleanKey,
       state: 'CLAIMED',
@@ -99,7 +109,8 @@ export class WebhookIdempotencyLedger {
       orderReference: metadata?.orderReference,
       providerTransactionId: metadata?.providerTransactionId,
       outcomeStatus: metadata?.outcomeStatus,
-      claimedAtMs: Date.now(),
+      claimedAtMs: now,
+      leaseExpiresAtMs: now + 60_000,
     };
     this.records.set(cleanKey, record);
 
@@ -110,9 +121,6 @@ export class WebhookIdempotencyLedger {
     };
   }
 
-  /**
-   * Promotes an active CLAIMED lock to PROCESSED strictly AFTER financial/order state changes commit.
-   */
   commit(key: string, claimToken: string): boolean {
     const cleanKey = (key || '').trim();
     if (!cleanKey || !claimToken) return false;
@@ -125,9 +133,6 @@ export class WebhookIdempotencyLedger {
     return true;
   }
 
-  /**
-   * Releases an uncommitted CLAIMED lock so recoverable failures can be retried cleanly by the gateway.
-   */
   release(key: string, claimToken: string): boolean {
     const cleanKey = (key || '').trim();
     if (!cleanKey || !claimToken) return false;
@@ -157,25 +162,273 @@ export class WebhookIdempotencyLedger {
     }
   }
 
-  /**
-   * Test/maintenance helper to clear ephemeral keys between isolated unit tests.
-   */
   clear(): void {
     this.records.clear();
   }
 }
 
+interface WebhookIdempotencyRow {
+  id: number;
+  provider: string;
+  event_key: string;
+  state: string;
+  claim_token: string;
+  order_reference: string | null;
+  provider_transaction_id: string | null;
+  outcome_status: string | null;
+  claimed_at: Date;
+  lease_expires_at: Date;
+  processed_at: Date | null;
+  lease_active?: boolean;
+}
+
+function mapRowToRecord(row: WebhookIdempotencyRow): WebhookIdempotencyRecord {
+  return {
+    key: row.event_key,
+    state: row.state === 'PROCESSED' ? 'PROCESSED' : 'CLAIMED',
+    claimToken: row.claim_token,
+    provider: (row.provider || undefined) as PaymentProvider | undefined,
+    orderReference: row.order_reference ?? undefined,
+    providerTransactionId: row.provider_transaction_id ?? undefined,
+    outcomeStatus: row.outcome_status ?? undefined,
+    claimedAtMs: new Date(row.claimed_at).getTime(),
+    leaseExpiresAtMs: new Date(row.lease_expires_at).getTime(),
+    processedAtMs: row.processed_at ? new Date(row.processed_at).getTime() : undefined,
+  };
+}
+
+/**
+ * PostgreSQL-backed durable webhook idempotency ledger.
+ * Enforces unique `(provider, event_key)` & `event_key` constraints, atomic claiming,
+ * concurrent duplicate blocking, stale-claim lease expiry recovery, and permanent PROCESSED records.
+ */
+export class PostgresWebhookIdempotencyLedger {
+  private readonly defaultLeaseMs: number;
+
+  constructor(options: { defaultLeaseMs?: number } = {}) {
+    this.defaultLeaseMs = options.defaultLeaseMs ?? 60_000;
+  }
+
+  get isDurable(): boolean {
+    return isDurablePersistenceActive();
+  }
+
+  buildKey(params: {
+    provider: PaymentProvider;
+    providerTransactionId: string;
+    status: string;
+    orderReference: string;
+  }): string {
+    return buildWebhookIdempotencyKey(params);
+  }
+
+  async claimAsync(
+    key: string,
+    metadata?: {
+      provider?: PaymentProvider;
+      orderReference?: string;
+      providerTransactionId?: string;
+      outcomeStatus?: string;
+      leaseMs?: number;
+    }
+  ): Promise<WebhookClaimResult> {
+    const cleanKey = (key || '').trim();
+    if (!cleanKey) {
+      return { acquired: false, reason: 'INVALID_KEY' };
+    }
+
+    const provider = (metadata?.provider || cleanKey.split(':')[0] || 'payfast').toLowerCase();
+    const claimToken = crypto.randomBytes(16).toString('hex');
+    const leaseMs = Math.max(100, metadata?.leaseMs ?? this.defaultLeaseMs);
+
+    return withPgTransaction(async (client) => {
+      const inserted = await client.query<WebhookIdempotencyRow>(
+        `INSERT INTO webhook_idempotency (
+           provider, event_key, state, claim_token,
+           order_reference, provider_transaction_id, outcome_status,
+           claimed_at, lease_expires_at
+         )
+         VALUES ($1, $2, 'CLAIMED', $3, $4, $5, $6, NOW(), NOW() + ($7 * interval '1 millisecond'))
+         ON CONFLICT (event_key) DO NOTHING
+         RETURNING *`,
+        [
+          provider,
+          cleanKey,
+          claimToken,
+          metadata?.orderReference ?? null,
+          metadata?.providerTransactionId ?? null,
+          metadata?.outcomeStatus ?? null,
+          leaseMs,
+        ]
+      );
+
+      if (inserted.rows.length > 0) {
+        return {
+          acquired: true,
+          claimToken,
+          state: 'CLAIMED',
+        };
+      }
+
+      const locked = await client.query<WebhookIdempotencyRow>(
+        `SELECT *, (lease_expires_at > NOW()) AS lease_active
+         FROM webhook_idempotency
+         WHERE event_key = $1
+         FOR UPDATE`,
+        [cleanKey]
+      );
+
+      const existing = locked.rows[0];
+      if (!existing) {
+        // Rare race where a prior uncommitted CLAIMED row was deleted between INSERT and SELECT FOR UPDATE
+        const retryInsert = await client.query<WebhookIdempotencyRow>(
+          `INSERT INTO webhook_idempotency (
+             provider, event_key, state, claim_token,
+             order_reference, provider_transaction_id, outcome_status,
+             claimed_at, lease_expires_at
+           )
+           VALUES ($1, $2, 'CLAIMED', $3, $4, $5, $6, NOW(), NOW() + ($7 * interval '1 millisecond'))
+           ON CONFLICT (event_key) DO NOTHING
+           RETURNING *`,
+          [
+            provider,
+            cleanKey,
+            claimToken,
+            metadata?.orderReference ?? null,
+            metadata?.providerTransactionId ?? null,
+            metadata?.outcomeStatus ?? null,
+            leaseMs,
+          ]
+        );
+        if (retryInsert.rows.length > 0) {
+          return { acquired: true, claimToken, state: 'CLAIMED' };
+        }
+        return { acquired: false, reason: 'CONCURRENT_IN_FLIGHT', state: 'CLAIMED' };
+      }
+
+      if (existing.state === 'PROCESSED') {
+        return {
+          acquired: false,
+          reason: 'DUPLICATE_PROCESSED',
+          state: 'PROCESSED',
+          record: mapRowToRecord(existing),
+        };
+      }
+
+      if (existing.lease_active) {
+        return {
+          acquired: false,
+          reason: 'CONCURRENT_IN_FLIGHT',
+          state: 'CLAIMED',
+          record: mapRowToRecord(existing),
+        };
+      }
+
+      // Expired lease: recover stale/abandoned claim atomically
+      const takeover = await client.query<WebhookIdempotencyRow>(
+        `UPDATE webhook_idempotency
+         SET claim_token = $1,
+             claimed_at = NOW(),
+             lease_expires_at = NOW() + ($2 * interval '1 millisecond'),
+             order_reference = COALESCE($3, order_reference),
+             provider_transaction_id = COALESCE($4, provider_transaction_id),
+             outcome_status = COALESCE($5, outcome_status)
+         WHERE event_key = $6 AND state = 'CLAIMED'
+         RETURNING *`,
+        [
+          claimToken,
+          leaseMs,
+          metadata?.orderReference ?? null,
+          metadata?.providerTransactionId ?? null,
+          metadata?.outcomeStatus ?? null,
+          cleanKey,
+        ]
+      );
+
+      if (takeover.rows.length > 0) {
+        return {
+          acquired: true,
+          claimToken,
+          state: 'CLAIMED',
+          recoveredStaleLease: true,
+        };
+      }
+
+      return {
+        acquired: false,
+        reason: 'CONCURRENT_IN_FLIGHT',
+        state: 'CLAIMED',
+        record: mapRowToRecord(existing),
+      };
+    });
+  }
+
+  async commitAsync(key: string, claimToken: string): Promise<boolean> {
+    const cleanKey = (key || '').trim();
+    if (!cleanKey || !claimToken) return false;
+    const res = await queryPg<{ id: number }>(
+      `UPDATE webhook_idempotency
+       SET state = 'PROCESSED', processed_at = NOW()
+       WHERE event_key = $1 AND state = 'CLAIMED' AND claim_token = $2
+       RETURNING id`,
+      [cleanKey, claimToken]
+    );
+    return (res.rowCount ?? res.rows.length) === 1;
+  }
+
+  async releaseAsync(key: string, claimToken: string): Promise<boolean> {
+    const cleanKey = (key || '').trim();
+    if (!cleanKey || !claimToken) return false;
+    const res = await queryPg<{ id: number }>(
+      `DELETE FROM webhook_idempotency
+       WHERE event_key = $1 AND state = 'CLAIMED' AND claim_token = $2
+       RETURNING id`,
+      [cleanKey, claimToken]
+    );
+    return (res.rowCount ?? res.rows.length) === 1;
+  }
+
+  async getRecordAsync(key: string): Promise<WebhookIdempotencyRecord | undefined> {
+    const cleanKey = (key || '').trim();
+    if (!cleanKey) return undefined;
+    const res = await queryPg<WebhookIdempotencyRow>(
+      `SELECT * FROM webhook_idempotency WHERE event_key = $1 LIMIT 1`,
+      [cleanKey]
+    );
+    return res.rows[0] ? mapRowToRecord(res.rows[0]) : undefined;
+  }
+
+  async hasProcessedAsync(key: string): Promise<boolean> {
+    const cleanKey = (key || '').trim();
+    if (!cleanKey) return false;
+    const res = await queryPg<{ id: number }>(
+      `SELECT id FROM webhook_idempotency WHERE event_key = $1 AND state = 'PROCESSED' LIMIT 1`,
+      [cleanKey]
+    );
+    return res.rows.length > 0;
+  }
+}
+
 export const webhookIdempotency = new WebhookIdempotencyLedger();
+export const postgresWebhookIdempotency = new PostgresWebhookIdempotencyLedger();
+
+export function isLivePaymentGatewayVerified(providerId?: PaymentProvider): boolean {
+  if (process.env.PAYMENTS_LIVE_VERIFIED !== 'true') {
+    return false;
+  }
+  if (!providerId) return true;
+  try {
+    return getPaymentProvider(providerId).isConfigured();
+  } catch {
+    return false;
+  }
+}
 
 export function verifyCurrencyMatch(expectedCurrency: string, receivedCurrency: string): boolean {
   if (!expectedCurrency || !receivedCurrency) return false;
   return expectedCurrency.trim().toUpperCase() === receivedCurrency.trim().toUpperCase();
 }
 
-/**
- * Hard fulfilment gate: an order must NEVER advance to fulfilment/supplier submission
- * unless payment has been authoritatively verified.
- */
 const PAYMENT_VERIFIED_STATUSES = new Set<Order['status']>([
   'PAID',
   'PROCESSING',
