@@ -1,27 +1,44 @@
-import express from 'express';
+import express, { type Express, type RequestHandler } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { apiRouter } from './src/server/api';
 import { apiRateLimiter } from './src/server/security';
 import {
   createCspNonceMiddleware,
   createSecurityHeadersMiddleware,
 } from './src/server/securityHeaders';
+import { configureFrontendServing, type ServerServingMode } from './src/server/serverMode';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-async function startServer() {
+export interface CreateAppOptions {
+  rootDir?: string;
+  nodeEnv?: string;
+  previewFrameAncestors?: string;
+  createViteMiddleware?: () => Promise<RequestHandler>;
+  /** Set false when mounting API/header tests without frontend asset serving. */
+  mountFrontend?: boolean;
+}
+
+export async function createApp(
+  options: CreateAppOptions = {}
+): Promise<{ app: Express; servingMode: ServerServingMode | 'none' }> {
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
+  const rootDir = options.rootDir ?? __dirname;
+  const nodeEnv = options.nodeEnv ?? process.env.NODE_ENV;
 
   // Trust proxy for accurate rate-limiting behind cloud load balancers
   app.set('trust proxy', 1);
 
   // Environment-aware HTTP security headers (strict CSP & DENY framing by default outside explicit dev/allowlist)
   app.use(createCspNonceMiddleware());
-  app.use(createSecurityHeadersMiddleware());
+  app.use(
+    createSecurityHeadersMiddleware({
+      nodeEnv,
+      previewFrameAncestors: options.previewFrameAncestors,
+    })
+  );
 
   // Middleware for JSON & form parsing (preserve exact rawBody bytes for webhook HMAC/ITN verification)
   app.use(
@@ -102,28 +119,38 @@ async function startServer() {
     `);
   });
 
-  if (process.env.NODE_ENV === 'production') {
-    app.use('/src/assets/images', express.static(path.resolve(__dirname, 'src', 'assets', 'images')));
-    app.use('/assets', express.static(path.resolve(__dirname, 'public', 'assets')));
-    app.use(express.static(path.resolve(__dirname, 'dist')));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+  let servingMode: ServerServingMode | 'none' = 'none';
+  if (options.mountFrontend !== false) {
+    servingMode = await configureFrontendServing({
+      app,
+      rootDir,
+      nodeEnv,
+      createViteMiddleware: options.createViteMiddleware,
     });
-  } else {
-    // Vite middleware for development
-    const vite = await createViteServer({
-      server: { middlewareMode: true, host: '0.0.0.0' },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
   }
 
+  return { app, servingMode };
+}
+
+export async function startServer() {
+  const PORT = Number(process.env.PORT) || 3000;
+  const { app, servingMode } = await createApp();
+
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Mevo Tech e-commerce server running on http://0.0.0.0:${PORT}`);
+    console.log(
+      `Mevo Tech e-commerce server running on http://0.0.0.0:${PORT} (mode: ${servingMode})`
+    );
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+// Guard auto-start so importing createApp() in tests never launches a server or Vite middleware.
+const isDirectExecution =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectExecution) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

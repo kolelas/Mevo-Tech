@@ -81,3 +81,27 @@ Recorded in `/docs/learning/REFERENCE_CHECK_LOG.md`:
   - **GitHub Actions CI:** Workflow file created (`.github/workflows/ci.yml`); **live run URL pending push** to connected GitHub repository.
   - **External Payment Gateways:** **Awaiting Credentials** (not externally verified).
 - **Scope Preserved:** Batch 2 not started; no supplier/pricing/shipping modules, redesigns, or unrelated changes introduced. Storefront, admin overview, and `AdminProductDetailView.tsx` preserved intact.
+
+---
+
+## Batch 1 CI Failure & Server Environment Final Fix (Completed Locally `2026-12-26`)
+
+- **Starting / Final Commit SHAs:** Referenced starting commit `a0cc54845cfe52fabc24f95e322670d024fb659d`. Final commit SHA and push are **unavailable inside this container** because `/app/applet` has no `.git` directory; commit and push from `https://github.com/kolelas/Mevo-Tech` (`main`).
+- **Failed CI Run Diagnosed:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51976856508`
+  - **Root cause:** `package.json` declared `esbuild: "^0.25.0"`, conflicting with Vite 8's optional peer requirement (`esbuild: "^0.27.0 || ^0.28.0"`) when resolving Vite `8.4.6`, causing `npm install` to exit with `ERESOLVE`.
+- **Dependency Resolution Fix:**
+  - Updated `devDependencies.esbuild` from `"^0.25.0"` to `"^0.28.0"` (zero downgrades to Vite, React, `@vitejs/plugin-react`, `@tailwindcss/vite`, or TypeScript; no `--force` or `--legacy-peer-deps`).
+  - Generated `package-lock.json` cleanly via `npm install --package-lock-only --no-audit --no-fund` (resolved `vite@8.3.5`, `esbuild@0.28.2`, `@vitejs/plugin-react@6.1.2`, `@tailwindcss/vite@4.3.3`, `tsx@4.23.15`, `typescript@7.0.2`).
+  - Switched `.github/workflows/ci.yml` dependency installation to `npm ci --no-audit --no-fund`.
+  - Note: `@firebase/*` sub-packages from `firebase@^13.2.0` emit non-fatal `EBADENGINE` warnings on Node `v22.24.0` (`>=24.12.0`); left un-downgraded intentionally to avoid unrelated changes.
+- **Server Environment Selection Fix:**
+  - Created `src/server/serverMode.ts` (`resolveServerMode`, `isViteDevMiddlewareAllowed`, `assertProductionBuildExists`, `configureFrontendServing`).
+  - Refactored `server.ts` to export `createApp()`, remove top-level `vite` import, dynamically import `vite` **only** when `NODE_ENV` is explicitly `'development'`, serve built `dist/index.html` for all other environments (`production`, `staging`, `preview`, `test`, unknown, empty, unset), fail loudly if `dist/index.html` is missing, and guard auto-start behind direct-execution check so importing `server.ts` in tests never launches a server.
+  - Preserved per-request CSP nonces, strict production script policy, `frame-ancestors 'none'` + `X-Frame-Options: DENY` default, exact HTTPS `PREVIEW_FRAME_ANCESTORS` allowlist, and zero trust in `Origin`/`Referer`.
+- **Files Created / Modified:** `package.json`, `package-lock.json` (new), `.github/workflows/ci.yml`, `src/server/serverMode.ts` (new), `src/server/serverMode.test.ts` (new), `server.ts`, `docs/implementation/BATCH_STATUS.md`, `docs/operations/PRODUCTION_READINESS.md`, `docs/architecture/SECURITY_MODEL.md`.
+- **Local Verification Results (Node.js `v22.24.0`, npm `10.9.9`):**
+  - `npm ci --no-audit --no-fund`: **Passed** (`added 420 packages in 1m`, exit 0, no `--force`/`--legacy-peer-deps`).
+  - `npm test` (`NODE_ENV=test`): **Passed — `89/89` (`0` failed, `0` skipped)**.
+  - `npm run lint` (`tsc --noEmit`): **Passed — `0` errors**.
+  - `npm run build` (`vite build`): **Succeeded**.
+- **Replacement GitHub Actions CI Run:** **Pending push** from connected GitHub repository (cannot execute `git push` or retrieve a live Actions run URL from inside this container without `.git`). **Batch 2 remains blocked until pushed CI passes.**

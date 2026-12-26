@@ -36,6 +36,10 @@
   - Replaced globally disabled Helmet CSP/`xFrameOptions` with per-request CSPRNG script nonces and strict CSP (`default-src 'self'`, `object-src 'none'`, `base-uri 'self'`, nonce `script-src` without `'unsafe-inline'`/`'unsafe-eval'`, `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`).
   - Optional preview iframe embedding allows **only** explicit exact `https://` origins configured in `PREVIEW_FRAME_ANCESTORS` (rejects wildcards, `http://`, paths/queries/credentials, and ignores request `Origin`/`Referer` headers).
   - Relaxed Vite HMR `script-src` applies strictly in explicit `NODE_ENV=development`.
+- **Fail-Closed Server Environment Selection (`src/server/serverMode.ts`, `server.ts`):**
+  - Vite development middleware is dynamically imported and mounted **only** when `NODE_ENV` is explicitly `'development'`.
+  - `production`, `staging`, `preview`, `test`, empty, unset, and all unknown environments strictly serve the built `dist/index.html` static application (or fail loudly with `[STARTUP] Production build missing` instead of falling back to Vite dev middleware).
+  - `server.ts` exports `createApp()` and guards auto-start behind direct execution so test imports never launch a server or dev middleware.
 - **Zod Runtime Input Validation (`src/server/validation.ts`):**
   - Enforced across auth, checkout, payment initiate, simulate webhook, order lookup, reviews, price alerts, newsletter, contact, and admin payment reconciliation routes.
 - **OAuth Callback Hardening (`server.ts`):**
