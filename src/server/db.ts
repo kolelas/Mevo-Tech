@@ -60,6 +60,7 @@ import {
   getAdminSessionStats,
   hashPassword,
   verifyPassword,
+  revokeAdminSessionsForStaff,
   signAdminToken,
   signCustomerToken,
   sanitizeCustomerProfileUpdates,
@@ -3276,44 +3277,42 @@ class Database {
       return { success: false, statusCode: 400, error: 'Password or passcode is required.' };
     }
 
-    // 1. Env configured master passcode always overrides fallback claimed hash
+    // 1. Env configured master passcode always authenticates against a live active staff record
     const envPasscode = this.getConfiguredEnvAdminPasscode();
     if (envPasscode && timingSafeCompareSecret(cleanPassword, envPasscode)) {
-      const ownerRecord =
-        (cleanEmail
-          ? Array.from(this.staff.values()).find((s) => s.account.email.toLowerCase() === cleanEmail)
-          : undefined) ||
-        this.staff.get('staff_owner_1') ||
-        Array.from(this.staff.values())[0];
+      const ownerRecord = cleanEmail
+        ? Array.from(this.staff.values()).find((s) => s.account.email.toLowerCase() === cleanEmail)
+        : this.staff.get('staff_owner_1') ||
+          Array.from(this.staff.values()).find((s) => s.account.role === 'owner' && s.account.status === 'active');
 
-      if (ownerRecord && ownerRecord.account.status === 'suspended') {
+      if (!ownerRecord) {
         return {
           success: false,
           statusCode: 403,
-          error: 'This staff account has been suspended.',
+          error: 'No active staff record matches this administrator credential.',
         };
       }
 
-      const adminAccount: StaffMember = ownerRecord
-        ? {
-            ...ownerRecord.account,
-            lastLoginAt: new Date().toISOString(),
-          }
-        : {
-            id: 'staff_env_owner',
-            name: 'Mevo Executive Administrator',
-            email: cleanEmail || 'admin@mevotech.co.za',
-            role: 'owner',
-            status: 'active',
-            department: 'Executive Operations',
-            hasPassword: true,
-            lastLoginAt: new Date().toISOString(),
-            createdAt: new Date().toISOString(),
-          };
-
-      if (ownerRecord) {
-        ownerRecord.account.lastLoginAt = adminAccount.lastLoginAt;
+      if (ownerRecord.account.status !== 'active') {
+        this.recordAuditLog({
+          actor: ownerRecord.account.email,
+          role: ownerRecord.account.role,
+          action: 'ADMIN_LOGIN_BLOCKED',
+          targetType: 'AUTH',
+          targetId: ownerRecord.account.id,
+          category: 'auth',
+          severity: 'critical',
+          details: `Inactive/suspended staff account ${ownerRecord.account.email} attempted Admin login via env passcode.`,
+        });
+        return {
+          success: false,
+          statusCode: 403,
+          error: 'This staff account is suspended or inactive.',
+        };
       }
+
+      ownerRecord.account.lastLoginAt = new Date().toISOString();
+      const adminAccount: StaffMember = { ...ownerRecord.account };
 
       const token = signAdminToken({
         staffId: adminAccount.id,
@@ -3336,12 +3335,12 @@ class Database {
       return { success: true, token, admin: adminAccount };
     }
 
-    // 2. Staff credential / claimed owner authentication
+    // 2. Staff credential / claimed owner authentication (must match live active staff record)
     for (const record of this.staff.values()) {
       const emailMatches = !cleanEmail || record.account.email.toLowerCase() === cleanEmail;
       if (!emailMatches) continue;
 
-      if (record.account.status === 'suspended') {
+      if (record.account.status !== 'active') {
         this.recordAuditLog({
           actor: record.account.email,
           role: record.account.role,
@@ -3350,12 +3349,12 @@ class Database {
           targetId: record.account.id,
           category: 'auth',
           severity: 'critical',
-          details: `Suspended staff account ${record.account.email} attempted Admin Control Centre login.`,
+          details: `Inactive/suspended staff account ${record.account.email} attempted Admin Control Centre login.`,
         });
         return {
           success: false,
           statusCode: 403,
-          error: 'This staff account is suspended. Contact an Owner administrator.',
+          error: 'This staff account is suspended or inactive. Contact an Owner administrator.',
         };
       }
 
@@ -3381,31 +3380,6 @@ class Database {
 
         return { success: true, token, admin: { ...record.account } };
       }
-    }
-
-    if (
-      this.claimedAdminAuth &&
-      (!cleanEmail || this.claimedAdminAuth.email === cleanEmail) &&
-      verifyPassword(cleanPassword, this.claimedAdminAuth.passwordHash)
-    ) {
-      const adminAccount: StaffMember = {
-        id: 'staff_owner_claimed',
-        name: this.claimedAdminAuth.name,
-        email: this.claimedAdminAuth.email,
-        role: 'owner',
-        status: 'active',
-        department: 'Executive Operations',
-        hasPassword: true,
-        lastLoginAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-      };
-      const token = signAdminToken({
-        staffId: adminAccount.id,
-        email: adminAccount.email,
-        name: adminAccount.name,
-        role: 'owner',
-      });
-      return { success: true, token, admin: adminAccount };
     }
 
     this.recordAuditLog({
@@ -4934,7 +4908,7 @@ class Database {
   updateStaffMember(params: {
     id: string;
     role?: StaffRole;
-    status?: 'active' | 'suspended';
+    status?: 'active' | 'suspended' | 'inactive';
     department?: string;
     actingStaffId: string;
     actor: string;
@@ -4950,11 +4924,11 @@ class Database {
     const isLastActiveOwner =
       record.account.role === 'owner' && record.account.status === 'active' && activeOwners.length <= 1;
 
-    if (params.status === 'suspended' && (params.id === params.actingStaffId || isLastActiveOwner)) {
+    if (params.status && params.status !== 'active' && (params.id === params.actingStaffId || isLastActiveOwner)) {
       return {
         success: false,
         statusCode: 400,
-        error: 'Cannot suspend your own session or the last active Owner account.',
+        error: 'Cannot suspend or deactivate your own session or the last active Owner account.',
       };
     }
     if (params.role && params.role !== 'owner' && isLastActiveOwner) {
@@ -4971,6 +4945,10 @@ class Database {
       record.account.department = params.department.trim();
     }
 
+    if (record.account.status !== 'active') {
+      revokeAdminSessionsForStaff(record.account.id);
+    }
+
     this.recordAuditLog({
       actor: params.actor,
       role: 'owner',
@@ -4978,7 +4956,7 @@ class Database {
       targetType: 'STAFF',
       targetId: record.account.id,
       category: 'security',
-      severity: params.status === 'suspended' ? 'warning' : 'info',
+      severity: record.account.status !== 'active' ? 'warning' : 'info',
       details: `Updated staff ${record.account.email}: role=${record.account.role}, status=${record.account.status}.`,
     });
 
@@ -5005,6 +4983,7 @@ class Database {
     }
 
     this.staff.delete(params.id);
+    revokeAdminSessionsForStaff(params.id);
     this.recordAuditLog({
       actor: params.actor,
       role: 'owner',

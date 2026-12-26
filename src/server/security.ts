@@ -201,6 +201,19 @@ export function revokeOtherAdminSessions(keepJti?: string): number {
   return revoked;
 }
 
+export function revokeAdminSessionsForStaff(staffId: string): number {
+  if (!staffId) return 0;
+  let revoked = 0;
+  for (const [jti, session] of Array.from(activeAdminSessions.entries())) {
+    if (session.staffId === staffId) {
+      revokedAdminJtis.add(jti);
+      activeAdminSessions.delete(jti);
+      revoked++;
+    }
+  }
+  return revoked;
+}
+
 export function getAdminSessionStats(): { activeCount: number; revokedCount: number } {
   const now = Date.now();
   for (const [jti, sess] of activeAdminSessions.entries()) {

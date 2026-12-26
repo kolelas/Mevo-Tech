@@ -1,12 +1,44 @@
+import crypto from 'crypto';
 import { Order, PaymentProvider } from '../../types';
 
+export type WebhookIdempotencyState = 'CLAIMED' | 'PROCESSED';
+
+export interface WebhookIdempotencyRecord {
+  key: string;
+  state: WebhookIdempotencyState;
+  claimToken: string;
+  provider?: PaymentProvider;
+  orderReference?: string;
+  providerTransactionId?: string;
+  outcomeStatus?: string;
+  claimedAtMs: number;
+  processedAtMs?: number;
+}
+
+export type WebhookClaimResult =
+  | {
+      acquired: true;
+      claimToken: string;
+      state: 'CLAIMED';
+    }
+  | {
+      acquired: false;
+      reason: 'DUPLICATE_PROCESSED' | 'CONCURRENT_IN_FLIGHT' | 'INVALID_KEY';
+      state?: WebhookIdempotencyState;
+      record?: WebhookIdempotencyRecord;
+    };
+
 /**
- * In-memory webhook event idempotency ledger.
- * Prevents duplicate webhook replays from mutating order state or stock reservations twice.
- * Must be backed by a durable unique-constraint store (DB collection/table) before multi-instance production launch.
+ * In-memory atomic claim/commit/release webhook idempotency ledger.
+ *
+ * Durability disclosure:
+ * - `isDurable === false`: Records live only in process memory and are lost on restart or horizontal scaling.
+ * - Live payment webhook/initiation endpoints outside explicit `development`/`test` must fail closed until a
+ *   durable unique-constraint store (PostgreSQL / Firestore with Admin IAM) is provisioned.
  */
-class WebhookIdempotencyLedger {
-  private processedKeys = new Set<string>();
+export class WebhookIdempotencyLedger {
+  public readonly isDurable = false;
+  private records = new Map<string, WebhookIdempotencyRecord>();
 
   buildKey(params: {
     provider: PaymentProvider;
@@ -22,21 +54,114 @@ class WebhookIdempotencyLedger {
     ].join(':');
   }
 
+  /**
+   * Atomically claims an event key before any order or payment state transition is attempted.
+   * Rejects both already-committed replays and concurrent in-flight duplicates.
+   */
+  claim(
+    key: string,
+    metadata?: {
+      provider?: PaymentProvider;
+      orderReference?: string;
+      providerTransactionId?: string;
+      outcomeStatus?: string;
+    }
+  ): WebhookClaimResult {
+    const cleanKey = (key || '').trim();
+    if (!cleanKey) {
+      return { acquired: false, reason: 'INVALID_KEY' };
+    }
+
+    const existing = this.records.get(cleanKey);
+    if (existing) {
+      if (existing.state === 'PROCESSED') {
+        return {
+          acquired: false,
+          reason: 'DUPLICATE_PROCESSED',
+          state: 'PROCESSED',
+          record: { ...existing },
+        };
+      }
+      return {
+        acquired: false,
+        reason: 'CONCURRENT_IN_FLIGHT',
+        state: 'CLAIMED',
+        record: { ...existing },
+      };
+    }
+
+    const claimToken = crypto.randomBytes(16).toString('hex');
+    const record: WebhookIdempotencyRecord = {
+      key: cleanKey,
+      state: 'CLAIMED',
+      claimToken,
+      provider: metadata?.provider,
+      orderReference: metadata?.orderReference,
+      providerTransactionId: metadata?.providerTransactionId,
+      outcomeStatus: metadata?.outcomeStatus,
+      claimedAtMs: Date.now(),
+    };
+    this.records.set(cleanKey, record);
+
+    return {
+      acquired: true,
+      claimToken,
+      state: 'CLAIMED',
+    };
+  }
+
+  /**
+   * Promotes an active CLAIMED lock to PROCESSED strictly AFTER financial/order state changes commit.
+   */
+  commit(key: string, claimToken: string): boolean {
+    const cleanKey = (key || '').trim();
+    if (!cleanKey || !claimToken) return false;
+    const existing = this.records.get(cleanKey);
+    if (!existing || existing.claimToken !== claimToken) {
+      return false;
+    }
+    existing.state = 'PROCESSED';
+    existing.processedAtMs = Date.now();
+    return true;
+  }
+
+  /**
+   * Releases an uncommitted CLAIMED lock so recoverable failures can be retried cleanly by the gateway.
+   */
+  release(key: string, claimToken: string): boolean {
+    const cleanKey = (key || '').trim();
+    if (!cleanKey || !claimToken) return false;
+    const existing = this.records.get(cleanKey);
+    if (!existing || existing.state !== 'CLAIMED' || existing.claimToken !== claimToken) {
+      return false;
+    }
+    return this.records.delete(cleanKey);
+  }
+
+  getRecord(key: string): WebhookIdempotencyRecord | undefined {
+    const cleanKey = (key || '').trim();
+    const entry = cleanKey ? this.records.get(cleanKey) : undefined;
+    return entry ? { ...entry } : undefined;
+  }
+
   hasProcessed(key: string): boolean {
-    if (!key) return false;
-    return this.processedKeys.has(key);
+    const cleanKey = (key || '').trim();
+    if (!cleanKey) return false;
+    return this.records.get(cleanKey)?.state === 'PROCESSED';
   }
 
   markProcessed(key: string): void {
-    if (!key) return;
-    this.processedKeys.add(key);
+    const claimed = this.claim(key);
+    if (claimed.acquired) {
+      this.commit(key, claimed.claimToken);
+    }
   }
 
   /**
    * Test/maintenance helper to clear ephemeral keys between isolated unit tests.
    */
   clear(): void {
-    this.processedKeys.clear();
+    this.records.clear();
   }
 }
 

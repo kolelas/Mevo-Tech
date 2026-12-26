@@ -103,15 +103,22 @@ function requireAdmin(allowedRoles?: StaffRole[]) {
     }
 
     const staffMember = db.getStaffMembers().find((s) => s.id === decoded.staffId);
-    if (staffMember && staffMember.status === 'suspended') {
+    if (!staffMember) {
+      revokeAdminToken(decoded.jti);
+      return res.status(401).json({
+        success: false,
+        error: 'Administrator authorization denied: staff record not found or deleted.',
+      });
+    }
+    if (staffMember.status !== 'active') {
       revokeAdminToken(decoded.jti);
       return res.status(403).json({
         success: false,
-        error: 'This staff account has been suspended by an administrator.',
+        error: 'Administrator authorization denied: this staff account is suspended or inactive.',
       });
     }
 
-    const effectiveRole: StaffRole = staffMember?.role || decoded.role;
+    const effectiveRole: StaffRole = staffMember.role;
     if (allowedRoles && allowedRoles.length > 0 && !allowedRoles.includes(effectiveRole)) {
       return res.status(403).json({
         success: false,
@@ -122,8 +129,8 @@ function requireAdmin(allowedRoles?: StaffRole[]) {
     req.admin = {
       ...decoded,
       role: effectiveRole,
-      name: staffMember?.name || decoded.name,
-      email: staffMember?.email || decoded.email,
+      name: staffMember.name,
+      email: staffMember.email,
     };
     next();
   };
@@ -172,11 +179,16 @@ function getOptionalAdminFromBearer(req: Request): AdminJwtPayload | null {
   const decoded = verifyAdminToken(authHeader.substring(7).trim());
   if (!decoded) return null;
   const staffMember = db.getStaffMembers().find((s) => s.id === decoded.staffId);
-  if (staffMember && staffMember.status === 'suspended') {
+  if (!staffMember || staffMember.status !== 'active') {
     revokeAdminToken(decoded.jti);
     return null;
   }
-  return decoded;
+  return {
+    ...decoded,
+    role: staffMember.role,
+    name: staffMember.name,
+    email: staffMember.email,
+  };
 }
 
 /**
@@ -728,6 +740,14 @@ apiRouter.post('/checkout/create-order', checkoutRateLimiter, (req: Request, res
 
 apiRouter.post('/payments/initiate', checkoutRateLimiter, async (req: Request, res: Response) => {
   try {
+    if (isProductionMode() && !webhookIdempotency.isDurable) {
+      return res.status(503).json({
+        success: false,
+        error:
+          'Live payment processing is disabled until a durable webhook idempotency store and persistent order ledger are provisioned.',
+      });
+    }
+
     const parsed = initiatePaymentSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
@@ -802,6 +822,24 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
       return res.status(400).json({ success: false, error: 'Unsupported payment provider.' });
     }
 
+    if (isProductionMode() && !webhookIdempotency.isDurable) {
+      db.recordAuditLog({
+        actor: `${providerId.toUpperCase()} Webhook`,
+        role: 'system',
+        action: 'PAYMENT_BLOCKED_NO_DURABLE_STORE',
+        targetType: 'PAYMENT',
+        targetId: providerId,
+        category: 'payment_failure',
+        severity: 'critical',
+        details: `Rejected live webhook for ${providerId}: durable idempotency store is not provisioned in current environment.`,
+      });
+      return res.status(503).json({
+        success: false,
+        error:
+          'Live payment webhook processing is disabled until a durable webhook idempotency store is provisioned.',
+      });
+    }
+
     const provider = getPaymentProvider(providerId);
     const rawBody = (req as Request & { rawBody?: string }).rawBody;
 
@@ -832,144 +870,179 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
       return res.status(404).json({ success: false, error: 'Order not found' });
     }
 
-    // Webhook idempotency check (prevent duplicate replay processing)
+    // Atomically claim event BEFORE applying any payment or order state mutation
     const idempotencyKey = webhookIdempotency.buildKey({
       provider: providerId,
       providerTransactionId: verification.providerTransactionId,
       status: verification.status,
       orderReference: order.reference,
     });
-    if (webhookIdempotency.hasProcessed(idempotencyKey)) {
-      return res.status(200).json({ success: true, duplicate: true, message: 'Duplicate webhook acknowledged.' });
-    }
-
-    // Verify currency match before accepting payment confirmation
-    if (!verifyCurrencyMatch(order.currency, verification.currency)) {
-      db.recordAuditLog({
-        actor: `${providerId.toUpperCase()} Webhook`,
-        role: 'system',
-        action: 'PAYMENT_CURRENCY_MISMATCH',
-        targetType: 'PAYMENT',
-        targetId: order.reference,
-        category: 'payment_failure',
-        severity: 'critical',
-        details: `Currency mismatch for ${order.reference}! Expected ${order.currency}, received ${verification.currency}`,
-      });
-      db.updateOrderStatus(
-        order.reference,
-        'FULFILMENT_ON_HOLD',
-        `Payment currency mismatch! Expected ${order.currency}, received ${verification.currency}. Txn ${verification.providerTransactionId}`,
-        `${providerId.toUpperCase()} Webhook`
-      );
-      return res.status(400).json({ success: false, error: 'Payment currency mismatch' });
-    }
-
-    // Verify amount match in integer cents
-    const amountCheck = verifyPaymentAmount({
-      expectedCents: order.totalCents,
-      receivedCents: verification.amountCents,
+    const claim = webhookIdempotency.claim(idempotencyKey, {
+      provider: providerId,
+      orderReference: order.reference,
+      providerTransactionId: verification.providerTransactionId,
+      outcomeStatus: verification.status,
     });
+    if (!claim.acquired) {
+      if (claim.reason === 'DUPLICATE_PROCESSED') {
+        return res.status(200).json({ success: true, duplicate: true, message: 'Duplicate webhook acknowledged.' });
+      }
+      return res.status(409).json({
+        success: false,
+        inProgress: true,
+        retryable: true,
+        error: 'Webhook event is currently being processed; retry if settlement has not completed.',
+      });
+    }
 
-    if (verification.status === 'SUCCESSFUL') {
-      if (!amountCheck.isValid) {
+    let committed = false;
+    try {
+      // Verify currency match before accepting payment confirmation
+      if (!verifyCurrencyMatch(order.currency, verification.currency)) {
         db.recordAuditLog({
           actor: `${providerId.toUpperCase()} Webhook`,
           role: 'system',
-          action: 'PAYMENT_AMOUNT_MISMATCH',
+          action: 'PAYMENT_CURRENCY_MISMATCH',
           targetType: 'PAYMENT',
           targetId: order.reference,
           category: 'payment_failure',
           severity: 'critical',
-          details: `Amount mismatch detected for ${order.reference}! Expected R ${(order.totalCents / 100).toFixed(2)}, received R ${(verification.amountCents / 100).toFixed(2)}`,
+          details: `Currency mismatch for ${order.reference}! Expected ${order.currency}, received ${verification.currency}`,
         });
         db.updateOrderStatus(
           order.reference,
           'FULFILMENT_ON_HOLD',
-          `Payment amount mismatch! Expected R ${(order.totalCents / 100).toFixed(2)}, received R ${(verification.amountCents / 100).toFixed(2)}. Transaction ${verification.providerTransactionId}`,
+          `Payment currency mismatch! Expected ${order.currency}, received ${verification.currency}. Txn ${verification.providerTransactionId}`,
           `${providerId.toUpperCase()} Webhook`
         );
-        return res.status(400).json({ success: false, error: 'Payment amount mismatch' });
+        return res.status(400).json({ success: false, error: 'Payment currency mismatch' });
       }
 
-      if (isOrderAlreadyPaid(order)) {
-        webhookIdempotency.markProcessed(idempotencyKey);
-        return res.status(200).json({
-          success: true,
-          duplicate: true,
-          message: 'Order payment was already verified.',
+      // Verify amount match in integer cents
+      const amountCheck = verifyPaymentAmount({
+        expectedCents: order.totalCents,
+        receivedCents: verification.amountCents,
+      });
+
+      if (verification.status === 'SUCCESSFUL') {
+        if (!amountCheck.isValid) {
+          db.recordAuditLog({
+            actor: `${providerId.toUpperCase()} Webhook`,
+            role: 'system',
+            action: 'PAYMENT_AMOUNT_MISMATCH',
+            targetType: 'PAYMENT',
+            targetId: order.reference,
+            category: 'payment_failure',
+            severity: 'critical',
+            details: `Amount mismatch detected for ${order.reference}! Expected R ${(order.totalCents / 100).toFixed(2)}, received R ${(verification.amountCents / 100).toFixed(2)}`,
+          });
+          db.updateOrderStatus(
+            order.reference,
+            'FULFILMENT_ON_HOLD',
+            `Payment amount mismatch! Expected R ${(order.totalCents / 100).toFixed(2)}, received R ${(verification.amountCents / 100).toFixed(2)}. Transaction ${verification.providerTransactionId}`,
+            `${providerId.toUpperCase()} Webhook`
+          );
+          return res.status(400).json({ success: false, error: 'Payment amount mismatch' });
+        }
+
+        if (isOrderAlreadyPaid(order)) {
+          committed = webhookIdempotency.commit(idempotencyKey, claim.claimToken);
+          return res.status(200).json({
+            success: true,
+            duplicate: true,
+            message: 'Order payment was already verified.',
+          });
+        }
+
+        const now = new Date().toISOString();
+        const transition = db.updateOrderStatus(
+          order.reference,
+          'PAID',
+          `Payment verified via ${provider.name}. Gateway Trans ID: ${verification.providerTransactionId}`,
+          `${providerId.toUpperCase()} Webhook`
+        );
+        if (!transition.success) {
+          return res.status(409).json({ success: false, error: transition.error });
+        }
+
+        db.addPaymentAttempt(order.reference, {
+          id: `att_wh_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          orderReference: order.reference,
+          provider: providerId,
+          amountCents: verification.amountCents,
+          currency: 'ZAR',
+          status: 'SUCCESSFUL',
+          providerTransactionId: verification.providerTransactionId,
+          rawPayload: verification.rawPayload,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        committed = webhookIdempotency.commit(idempotencyKey, claim.claimToken);
+      } else if (verification.status === 'FAILED') {
+        const now = new Date().toISOString();
+        if (!isOrderAlreadyPaid(order)) {
+          const transition = db.updateOrderStatus(
+            order.reference,
+            'PAYMENT_FAILED',
+            `Payment attempt failed on ${provider.name}. Transaction ID: ${verification.providerTransactionId}`,
+            `${providerId.toUpperCase()} Webhook`
+          );
+          if (!transition.success) {
+            return res.status(409).json({ success: false, error: transition.error });
+          }
+        }
+        db.addPaymentAttempt(order.reference, {
+          id: `att_wh_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          orderReference: order.reference,
+          provider: providerId,
+          amountCents: verification.amountCents || order.totalCents,
+          currency: 'ZAR',
+          status: 'FAILED',
+          providerTransactionId: verification.providerTransactionId,
+          rawPayload: verification.rawPayload,
+          createdAt: now,
+          updatedAt: now,
+        });
+        db.recordAuditLog({
+          actor: `${providerId.toUpperCase()} Gateway`,
+          role: 'system',
+          action: 'PAYMENT_ATTEMPT_FAILED',
+          targetType: 'PAYMENT',
+          targetId: order.reference,
+          category: 'payment_failure',
+          severity: 'warning',
+          details: `Payment attempt failed on ${provider.name} for order ${order.reference}. Transaction ID: ${verification.providerTransactionId || 'N/A'}`,
+        });
+        committed = webhookIdempotency.commit(idempotencyKey, claim.claimToken);
+      } else if (verification.status === 'CANCELLED') {
+        if (!isOrderAlreadyPaid(order)) {
+          const transition = db.updateOrderStatus(
+            order.reference,
+            'PAYMENT_CANCELLED',
+            `Customer cancelled payment on ${provider.name}`,
+            `${providerId.toUpperCase()} Webhook`
+          );
+          if (!transition.success) {
+            return res.status(409).json({ success: false, error: transition.error });
+          }
+        }
+        committed = webhookIdempotency.commit(idempotencyKey, claim.claimToken);
+      }
+
+      if (!committed) {
+        return res.status(409).json({
+          success: false,
+          error: 'Webhook state could not be committed cleanly.',
         });
       }
 
-      const now = new Date().toISOString();
-      db.addPaymentAttempt(order.reference, {
-        id: `att_wh_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        orderReference: order.reference,
-        provider: providerId,
-        amountCents: verification.amountCents,
-        currency: 'ZAR',
-        status: 'SUCCESSFUL',
-        providerTransactionId: verification.providerTransactionId,
-        rawPayload: verification.rawPayload,
-        createdAt: now,
-        updatedAt: now,
-      });
-
-      const transition = db.updateOrderStatus(
-        order.reference,
-        'PAID',
-        `Payment verified via ${provider.name}. Gateway Trans ID: ${verification.providerTransactionId}`,
-        `${providerId.toUpperCase()} Webhook`
-      );
-      if (!transition.success) {
-        return res.status(409).json({ success: false, error: transition.error });
+      res.json({ success: true, message: 'Webhook processed successfully' });
+    } finally {
+      if (!committed) {
+        webhookIdempotency.release(idempotencyKey, claim.claimToken);
       }
-      webhookIdempotency.markProcessed(idempotencyKey);
-    } else if (verification.status === 'FAILED') {
-      const now = new Date().toISOString();
-      db.addPaymentAttempt(order.reference, {
-        id: `att_wh_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        orderReference: order.reference,
-        provider: providerId,
-        amountCents: verification.amountCents || order.totalCents,
-        currency: 'ZAR',
-        status: 'FAILED',
-        providerTransactionId: verification.providerTransactionId,
-        rawPayload: verification.rawPayload,
-        createdAt: now,
-        updatedAt: now,
-      });
-      db.recordAuditLog({
-        actor: `${providerId.toUpperCase()} Gateway`,
-        role: 'system',
-        action: 'PAYMENT_ATTEMPT_FAILED',
-        targetType: 'PAYMENT',
-        targetId: order.reference,
-        category: 'payment_failure',
-        severity: 'warning',
-        details: `Payment attempt failed on ${provider.name} for order ${order.reference}. Transaction ID: ${verification.providerTransactionId || 'N/A'}`,
-      });
-      if (!isOrderAlreadyPaid(order)) {
-        db.updateOrderStatus(
-          order.reference,
-          'PAYMENT_FAILED',
-          `Payment attempt failed on ${provider.name}. Transaction ID: ${verification.providerTransactionId}`,
-          `${providerId.toUpperCase()} Webhook`
-        );
-      }
-      webhookIdempotency.markProcessed(idempotencyKey);
-    } else if (verification.status === 'CANCELLED') {
-      if (!isOrderAlreadyPaid(order)) {
-        db.updateOrderStatus(
-          order.reference,
-          'PAYMENT_CANCELLED',
-          `Customer cancelled payment on ${provider.name}`,
-          `${providerId.toUpperCase()} Webhook`
-        );
-      }
-      webhookIdempotency.markProcessed(idempotencyKey);
     }
-
-    res.json({ success: true, message: 'Webhook processed successfully' });
   } catch (error: unknown) {
     sendInternalError(res, 'POST /payments/:provider/webhook', error);
   }
@@ -1781,18 +1854,11 @@ apiRouter.get('/admin/auth/status', (req: Request, res: Response) => {
       const decoded = verifyAdminToken(authHeader.substring(7).trim());
       if (decoded) {
         const staffMember = db.getStaffMembers().find((s) => s.id === decoded.staffId);
-        if (!staffMember || staffMember.status !== 'suspended') {
+        if (staffMember && staffMember.status === 'active') {
           authenticated = true;
-          admin = staffMember || {
-            id: decoded.staffId,
-            email: decoded.email,
-            name: decoded.name,
-            role: decoded.role,
-            status: 'active',
-            department: 'Operations',
-            hasPassword: true,
-            createdAt: new Date().toISOString(),
-          };
+          admin = staffMember;
+        } else {
+          revokeAdminToken(decoded.jti);
         }
       }
     }

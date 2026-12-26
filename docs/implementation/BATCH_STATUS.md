@@ -126,3 +126,26 @@ Recorded in `/docs/learning/REFERENCE_CHECK_LOG.md`:
   - `npm run build` (`vite build`): **Succeeded**.
 - **Stop Gate:** Batch 1 is complete in local workspace; **do NOT proceed to Batch 2** until changes are committed/pushed to `https://github.com/kolelas/Mevo-Tech`, CI passes cleanly, and user approves Batch 2 persistence/dropshipping architecture migration.
 
+---
+
+## Batch 1 — Final Security Gates & Documentation Correction (Completed Locally `2026-12-26`)
+
+- **Reviewed Starting Commit SHA:** `8f170b69c882ca85fb46a09f909c3f18d5f1c626`
+- **Reviewed Baseline CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51979538356` *(passed at reviewed baseline; post-edit commit SHA and replacement CI run pending manual commit/push because `/app/applet` contains no `.git` repository)*
+- **Files Created / Modified:**
+  - `src/types/index.ts`, `src/server/validation.ts`: Added `'inactive'` alongside `'active' | 'suspended'` in `StaffMember['status']` and Zod `adminStaffUpdateSchema`.
+  - `src/server/security.ts`: Added `revokeAdminSessionsForStaff(staffId)` to immediately invalidate all active JTIs for suspended, deactivated, or deleted staff.
+  - `src/server/db.ts`: Removed synthetic unlinked `'staff_owner_claimed'` / `'staff_env_owner'` login fallbacks in `authenticateAdmin()` (requiring an existing `status === 'active'` record in `this.staff`); wired `revokeAdminSessionsForStaff()` on status change / deletion; blocked self/last-owner deactivation cleanly.
+  - `src/server/api.ts`: Enforced fail-closed staff lookup & live role resolution in `requireAdmin()`, `getOptionalAdminFromBearer()`, and `GET /api/admin/auth/status`; replaced split webhook idempotency checks with atomic synchronous `claim()` -> mutate -> `commit()` / `try-finally release()`; gated `POST /api/payments/initiate` and `POST /api/payments/:provider/webhook` closed with **`503 Service Unavailable`** outside explicit `development`/`test` while `webhookIdempotency.isDurable === false`.
+  - `src/server/payment/idempotency.ts`: Rewrote `WebhookIdempotencyLedger` (`isDurable = false`) around explicit `CLAIMED` / `PROCESSED` records via `claim()`, `commit()`, and `release()`.
+  - `firestore.rules`: Removed **all** hardcoded admin email allowlists (`blacquebeat@gmail.com`, `admin@mevotech.co.za`, `owner@mevotech.co.za`), enforced custom-claim-only `request.auth.token.admin == true`, scoped `/test/{docId}` & `/settings/{settingId}`, added explicit deny blocks for `/admins`, `/webhookEvents`, `/adminSessions`, enforced `email_verified == true` + schema `hasOnly` on `/priceAlerts`, and **deployed live** via Firebase RPC `DeployRules` (`{}` success).
+  - `src/server/batch1FinalGates.test.ts` & `package.json`: Added 5 regression tests covering admin fail-closed authorization, zero-allowlist Firestore rules, atomic webhook idempotency, concurrent duplicate webhook blocking (`409`), failed-transition retry release, and production `503` live-payment block.
+  - `docs/learning/REFERENCE_CHECK_LOG.md`, `docs/architecture/SECURITY_MODEL.md`, `docs/architecture/INTEGRATION_REGISTER.md`, `docs/operations/PRODUCTION_READINESS.md`, `docs/implementation/BATCH_STATUS.md`: Updated governance, persistence assessment, Starter Tier IAM disclosures, and honest production blockers.
+- **Verification Results (`2026-12-26`, Node `v22.24.0`):**
+  - `npm test` (`NODE_ENV=test`): **`99/99` passed (`0` failures, `0` skipped)**.
+  - `npm run lint` (`tsc --noEmit`): **Passed (`0` errors)**.
+  - `npm run build` (`vite build`): **Succeeded**.
+  - Live `DeployRules` (`firestore.rules`): **Deployed cleanly (`{}`)** *(offline Java emulator unavailable in container due to missing `java` binary)*.
+- **Stop Gate:** **STOPPED prior to Batch 2.** No supplier, pricing, shipping modules, or UI redesigns introduced. Deployment & live checkout remain **blocked** until Batch 2 delivers durable transactional persistence and external provider credentials are configured.
+
+

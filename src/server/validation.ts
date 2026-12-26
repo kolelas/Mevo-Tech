@@ -291,7 +291,7 @@ export const adminStaffCreateSchema = z.object({
 
 export const adminStaffUpdateSchema = z.object({
   role: staffRoleSchema.optional(),
-  status: z.enum(['active', 'suspended']).optional(),
+  status: z.enum(['active', 'suspended', 'inactive']).optional(),
   department: z.string().trim().max(100).optional(),
 });
 

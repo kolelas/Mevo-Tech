@@ -2,12 +2,12 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Default deny catch-all
+    // Global default-deny safety net
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Helper functions
+    // Helper primitives
     function isValidId(id) {
       return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -20,74 +20,106 @@ service cloud.firestore {
     function isSignedIn() {
       return request.auth != null;
     }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
     function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
-    // TODO (Persistence Batch): Migrate admin authorization from allowlisted emails
-    // to Firebase Auth custom claims (request.auth.token.admin == true) / protected roles collection.
+    // Strict server-verified authorization mechanism:
+    // Admin privileges require a cryptographically signed Firebase Auth custom claim (`admin == true`).
+    // Static email allowlists (including demo/customer emails) and client-mutable role fields are never trusted.
+    // Fails closed until Firebase Admin Auth custom claims are securely provisioned on the project.
     function isAdmin() {
-      return isSignedIn() && (
-        request.auth.token.admin == true ||
-        request.auth.token.email == 'blacquebeat@gmail.com' ||
-        request.auth.token.email == 'admin@mevotech.co.za' ||
-        request.auth.token.email == 'owner@mevotech.co.za'
-      );
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+    function isValidPriceAlertCreate() {
+      return incoming().keys().hasAll(['email', 'productId'])
+        && incoming().keys().hasOnly([
+          'id',
+          'productId',
+          'email',
+          'targetType',
+          'targetPriceCents',
+          'initialPriceCents',
+          'isTriggered',
+          'createdAt',
+          'customerId'
+        ])
+        && incoming().email is string
+        && incoming().email == request.auth.token.email
+        && incoming().email.size() > 0
+        && incoming().email.size() <= 180
+        && incoming().productId is string
+        && incoming().productId.size() > 0
+        && incoming().productId.size() <= 120
+        && (!('customerId' in incoming()) || incoming().customerId == request.auth.uid);
     }
 
-    // Connection probe endpoint
+    // Startup connection health check probe (read-only on single connection sentinel)
     match /test/{docId} {
-      allow get: if true;
+      allow get: if docId == 'connection';
     }
 
-    // Hardware catalog & products
+    // Server-managed collections (strict fail-closed client denial)
+    match /admins/{adminId} {
+      allow read, write: if false;
+    }
+    match /webhookEvents/{eventId} {
+      allow read, write: if false;
+    }
+    match /adminSessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    // Public storefront electronics & tech accessory catalogue reads; writes strictly server-claimed admin
     match /products/{productId} {
       allow get, list: if true;
-      allow create, update, delete: if isAdmin();
+      allow create, update, delete: if isValidId(productId) && isAdmin();
     }
 
-    // Customer purchase orders
+    // Customer orders (private to verified owner UID or server-claimed admin; client writes prohibited)
     match /orders/{orderId} {
-      allow get: if isAdmin() || (isSignedIn() && resource.data.customerId == request.auth.uid);
-      allow list: if isAdmin() || (isSignedIn() && resource.data.customerId == request.auth.uid);
+      allow get: if isValidId(orderId) && (isAdmin() || (isSignedIn() && existing().customerId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().customerId == request.auth.uid);
       allow create, update, delete: if isAdmin();
     }
 
-    // Customer accounts (PII protection)
+    // Customer profiles (strict PII isolation; client writes blocked to prevent privilege escalation)
     match /customers/{customerId} {
       allow get: if isOwner(customerId) || isAdmin();
       allow list: if isAdmin();
       allow create, update, delete: if isAdmin();
     }
 
-    // Discount vouchers & coupons (individual code lookup allowed; bulk enumeration restricted to admin)
+    // Discount coupons (individual code lookup allowed; bulk enumeration & mutations strictly admin)
     match /coupons/{couponCode} {
       allow get: if isValidId(couponCode);
       allow list: if isAdmin();
-      allow create, update, delete: if isAdmin();
+      allow create, update, delete: if isValidId(couponCode) && isAdmin();
     }
 
-    // Price drop alerts (require signed-in owner matching token email & bounded schema)
+    // Price drop alerts (require verified email match, strict field allowlist, and zero shadow privilege keys)
     match /priceAlerts/{alertId} {
-      allow get: if isAdmin() || (isSignedIn() && resource.data.email == request.auth.token.email);
+      allow get: if isValidId(alertId) && (
+        isAdmin() || (isVerifiedUser() && existing().email == request.auth.token.email)
+      );
       allow list: if isAdmin();
-      allow create: if isSignedIn()
+      allow create: if isVerifiedUser()
         && isValidId(alertId)
-        && incoming().email is string
-        && incoming().email == request.auth.token.email
-        && incoming().email.size() <= 180
-        && incoming().productId is string
-        && incoming().productId.size() > 0
-        && incoming().productId.size() <= 120;
-      allow update, delete: if isAdmin() || (isSignedIn() && resource.data.email == request.auth.token.email);
+        && isValidPriceAlertCreate();
+      allow update, delete: if isValidId(alertId) && (
+        isAdmin() || (isVerifiedUser() && existing().email == request.auth.token.email)
+      );
     }
 
-    // Store settings & configuration
+    // Storefront configuration document
     match /settings/{settingId} {
-      allow get: if true;
+      allow get: if settingId == 'store';
       allow list, write: if isAdmin();
     }
 
-    // Audit logs
+    // Operational audit logs (admin only)
     match /auditLogs/{logId} {
       allow read, write: if isAdmin();
     }

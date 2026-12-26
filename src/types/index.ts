@@ -397,7 +397,7 @@ export interface StaffMember {
   name: string;
   email: string;
   role: StaffRole;
-  status: 'active' | 'suspended';
+  status: 'active' | 'suspended' | 'inactive';
   department: string;
   hasPassword: boolean;
   lastLoginAt?: string;
