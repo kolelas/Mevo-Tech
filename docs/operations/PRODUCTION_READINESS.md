@@ -1,8 +1,8 @@
 # MEVO TECH — Production Readiness Checklist
 
-**Last Evaluated:** `2026-12-26` (Batch 1 Documentation Accuracy Correction)  
-**Latest Verified Code Commit SHA:** `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` (`https://github.com/kolelas/Mevo-Tech`, branch `main`)  
-**Latest Successful CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51980686940`  
+**Last Evaluated:** `2026-12-26` (Final Batch 1 Documentation Cleanup)  
+**Latest Verified Code Commit SHA:** `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` (`https://github.com/kolelas/Mevo-Tech`, branch `main`) — **Code CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51980686940` (`completed`, `success`)  
+**Latest GitHub Documentation Commit SHA:** `475254249862dc9831d667a443c61d56e2092b29` — **Doc CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51981600447` (`completed`, `success`; subsequent final doc cleanup edits await their own pushed commit & CI run once committed to `main`)  
 **Overall Verdict:** **NOT PRODUCTION READY — LAUNCH & LIVE PAYMENT GATES BLOCKED**  
 *(Batch 1 application security remediation is committed, CI-verified at `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`, and locally verified `99/99`; live payment initiation and webhooks remain fail-closed `503` outside `development`/`test` until durable transactional persistence and external credentials are provisioned in Batch 2+.)*
 
@@ -12,7 +12,7 @@
 
 | Area | Status | Verified Implementation & Blocking Reason |
 |---|---|---|
-| **Code-Level Security Remediation (Batch 1)** | **Committed, CI-Verified (`51980686940`) & Locally Tested (`99/99`)** | Fail-closed admin RBAC (missing/deleted `401` + suspend/inactive `403`, live `staff.role` precedence, instant `jti` revocation), zero-email-allowlist `firestore.rules`, process-local atomic webhook idempotency (`claim`/`commit`/`release`), production/staging/unknown `503` live-payment block when `isDurable === false`, and fail-closed simulation/CSP/server-mode gates. |
+| **Code-Level Security Remediation (Batch 1)** | **Committed (`0d30033f`), CI-Verified (`51980686940`) & Locally Tested (`99/99`)** | Fail-closed admin RBAC (missing/deleted `401` + suspend/inactive `403`, live `staff.role` precedence, instant `jti` revocation), zero-email-allowlist `firestore.rules`, process-local atomic webhook idempotency (`claim`/`commit`/`release`), production/staging/unknown `503` live-payment block when `isDurable === false`, and fail-closed simulation/CSP/server-mode gates. |
 | **Durable Persistence (`src/server/db.ts`, sessions, rate limits, idempotency)** | **NOT DURABLE — Volatile Process-Local Memory Only (`isDurable = false`)** | All 19 entity stores (`db.ts`), `activeAdminSessions`/`revokedAdminJtis` (`security.ts`), `WebhookIdempotencyLedger` (`idempotency.ts`), and `express-rate-limit` `MemoryStore` counters disappear on restart and are **unsafe under multiple instances**. |
 | **Payment Gateways (PayFast, Paystack, Ozow, Payflex, Crypto)** | **DISABLED IN PRODUCTION (`503`) / AWAITING DURABLE DB & LIVE CREDENTIALS** | Adapters and raw-body signature verifiers exist, **but** `POST /api/payments/initiate` and `POST /api/payments/:provider/webhook` return `503` outside `development`/`test` while `webhookIdempotency.isDurable === false`; **zero live merchant credentials** or live gateway verifications exist. |
 | **Supplier APIs (CJdropshipping, BigBuy)** | **NOT STARTED (Scheduled Batch 3+)** | Intentionally deferred out of Batch 1 scope; **blocked** by external merchant onboarding and credentials (`CJ_ACCESS_TOKEN`, `BIGBUY_API_KEY`). |

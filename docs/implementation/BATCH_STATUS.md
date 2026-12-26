@@ -1,9 +1,9 @@
 # MEVO TECH — Implementation Batch Status
 
-**Last Updated:** `2026-12-26` (Final Batch 1 Documentation Accuracy Correction)  
-**Latest Verified Commit SHA (Batch 1 Code & Security Gates):** `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` (`https://github.com/kolelas/Mevo-Tech`, branch `main`)  
-**Latest Successful CI Run (for `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`):** `https://github.com/kolelas/Mevo-Tech/actions/runs/51980686940`  
-*(Note: This documentation-only accuracy correction was applied after `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` passed CI; because the `/app/applet` container workspace has no `.git` directory, syncing this documentation commit to GitHub must be performed from the connected GitHub repository.)*
+**Last Updated:** `2026-12-26` (Final Batch 1 Documentation Cleanup)  
+**Latest Verified Code Commit SHA (Batch 1 Security Gates):** `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` (`https://github.com/kolelas/Mevo-Tech`, branch `main`) — **CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51980686940` (`completed`, `success`)  
+**Latest Verified Documentation Commit SHA (`main`):** `475254249862dc9831d667a443c61d56e2092b29` — **CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51981600447` (`completed`, `success`)  
+*(Earlier documentation accuracy corrections are committed to GitHub under `475254249862dc9831d667a443c61d56e2092b29` and verified passing under CI run `51981600447`. This final cleanup pass updates doc headers/baselines without modifying any code, tests, config, rules, or UI; its own commit/CI run applies only after this cleanup diff is committed to `main`.)*
 
 ---
 
@@ -130,11 +130,11 @@ Recorded in `/docs/learning/REFERENCE_CHECK_LOG.md`:
 
 ---
 
-## Batch 1 — Final Security Gates & Documentation Accuracy Correction (`2026-12-26`)
+## Batch 1 — Final Security Gates & Documentation Cleanup (`2026-12-26`)
 
-- **Latest Verified Commit SHA:** `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` (`https://github.com/kolelas/Mevo-Tech`, branch `main`)
-- **Latest Successful CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51980686940` *(passed `npm test`, `npm run lint`, and `npm run build`)*
-- **Files Covered by Batch 1 Code Commit (`0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`) & Doc Correction:**
+- **Verified Code Baseline Commit SHA:** `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` (`https://github.com/kolelas/Mevo-Tech`, branch `main`) — **CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51980686940` (`completed`, `success`)
+- **Verified Documentation Accuracy Commit SHA:** `475254249862dc9831d667a443c61d56e2092b29` (`https://github.com/kolelas/Mevo-Tech`, branch `main`) — **CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51981600447` (`completed`, `success` — ran `npm ci`, `npm test`, `npm run lint`, `npm run build`)
+- **Files Covered by Batch 1 Code Commit (`0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`) & Doc Commits:**
   - `src/types/index.ts`, `src/server/validation.ts`: Added `'inactive'` alongside `'active' | 'suspended'` in `StaffMember['status']` and Zod `adminStaffUpdateSchema`.
   - `src/server/security.ts`: Added `revokeAdminSessionsForStaff(staffId)` over process-local `activeAdminSessions` / `revokedAdminJtis` memory registries for suspended, deactivated, or deleted staff.
   - `src/server/db.ts`: Removed synthetic unlinked `'staff_owner_claimed'` / `'staff_env_owner'` login fallbacks in `authenticateAdmin()` (requiring an existing `status === 'active'` record in `this.staff`); wired `revokeAdminSessionsForStaff()` on status change / deletion; blocked self/last-owner deactivation cleanly.
@@ -142,12 +142,10 @@ Recorded in `/docs/learning/REFERENCE_CHECK_LOG.md`:
   - `src/server/payment/idempotency.ts`: Rewrote `WebhookIdempotencyLedger` (`isDurable = false`, volatile process-local `Map` only) around explicit `CLAIMED` / `PROCESSED` records via `claim()`, `commit()`, and `release()`.
   - `firestore.rules`: Removed **all** hardcoded admin email allowlists (`blacquebeat@gmail.com`, `admin@mevotech.co.za`, `owner@mevotech.co.za`), enforced custom-claim-only `request.auth.token.admin == true` (custom claims **not provisioned** under Starter Tier, so `isAdmin()` fails closed), scoped `/test/connection` & `/settings/store`, added explicit deny blocks for `/admins`, `/webhookEvents`, `/adminSessions`, and enforced `email_verified == true` + schema `hasOnly` on `/priceAlerts`. Workspace history records Firebase RPC `DeployRules` (`{}`), whereas independent live runtime custom-claim testing and offline Java emulator testing have **not** been executed.
   - `src/server/batch1FinalGates.test.ts` & `package.json`: Added 5 regression suites verifying admin fail-closed authorization, zero-allowlist Firestore rules, single-process atomic webhook idempotency, concurrent duplicate webhook blocking (`409`), failed-transition retry release, and production `503` live-payment block.
-  - **Documentation-Only Accuracy Update (current turn):** Updated `docs/implementation/BATCH_STATUS.md`, `docs/operations/PRODUCTION_READINESS.md`, and `docs/architecture/SECURITY_MODEL.md` to record commit `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`, CI run `51980686940`, non-durable process-local limits, unprovisioned Firebase custom claims, and exact code behavior.
+  - **Documentation Accuracy & Final Cleanup (`475254249862dc9831d667a443c61d56e2092b29` + follow-up doc cleanup):** Updated `docs/implementation/BATCH_STATUS.md`, `docs/operations/PRODUCTION_READINESS.md`, and `docs/architecture/SECURITY_MODEL.md` to record verified commits `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` and `475254249862dc9831d667a443c61d56e2092b29`, CI runs `51980686940` and `51981600447`, non-durable process-local limits, unprovisioned Firebase custom claims, and exact code behavior.
 - **Verification Results (`2026-12-26`, Node `v22.24.0`):**
   - `npm test` (`NODE_ENV=test`): **`99/99` passed (`0` failures, `0` skipped)**.
   - `npm run lint` (`tsc --noEmit`): **Passed (`0` errors)**.
   - `npm run build` (`vite build`): **Succeeded**.
-- **Stop Gate:** **STOPPED prior to Batch 2.** No application code, security logic, payment logic, DB architecture, supplier modules, or UI were altered in this documentation-only pass.
-
-
+- **Stop Gate:** **STOPPED prior to Batch 2.** No application code, security logic, payment logic, DB architecture, supplier modules, or UI were altered in this documentation-only cleanup.
 
