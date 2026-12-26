@@ -4,6 +4,7 @@ import { formatZAR, calculatePayflexInstalments } from '../utils/calculations';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { useComparison } from '../context/ComparisonContext';
+import { usePersonalization } from '../context/PersonalizationContext';
 import { api } from '../services/api';
 import { ReviewModal } from './ReviewModal';
 import { ShareModal } from './ShareModal';
@@ -72,6 +73,7 @@ export const ProductPage: React.FC<ProductPageProps> = ({
   const isCompared = isInCompare(product.id);
 
   const { customer, isCustomerLoggedIn, openAuthModal } = useAuth();
+  const { trackEvent } = usePersonalization();
 
   const [selectedVariant, setSelectedVariant] = useState<ProductVariant | undefined>(() =>
     product.variants && product.variants.length > 0 ? product.variants[0] : undefined
@@ -111,6 +113,16 @@ export const ProductPage: React.FC<ProductPageProps> = ({
       isMounted = false;
     };
   }, [product.id]);
+
+  // Record product view for site-wide personalization & third-party software/support targeting
+  useEffect(() => {
+    trackEvent({
+      type: 'product_view',
+      productId: product.id,
+      category: product.category,
+      brand: product.brand,
+    });
+  }, [product.id, product.category, product.brand, trackEvent]);
 
   const currentPrice = selectedVariant
     ? selectedVariant.promotionalPriceCents || selectedVariant.priceCents
@@ -910,8 +922,8 @@ export const ProductPage: React.FC<ProductPageProps> = ({
               </p>
             </div>
 
-            {/* Reserved Premium Sponsored Ad Space (Matches Image 1 Reference Space) */}
-            <SponsoredAdCard placement="product_sidebar" />
+            {/* Reserved Software & Technical Support Partner Widget tailored to this product's department */}
+            <SponsoredAdCard placement="product_sidebar" contextCategory={product.category} />
           </div>
 
         </div>

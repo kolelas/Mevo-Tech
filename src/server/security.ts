@@ -2,10 +2,16 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
+import { StaffRole } from '../types';
 
-// Production cryptographic secret or fallback
-const JWT_SECRET = process.env.JWT_SECRET || 'mevo_tech_za_jwt_production_master_secret_2026';
+// Runtime cryptographic fallback prevents hardcoded JWT secret literals when env var is unset
+const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
+const ADMIN_JWT_SECRET = process.env.ADMIN_JWT_SECRET || crypto.randomBytes(32).toString('hex');
 const BCRYPT_ROUNDS = 10;
+
+// In-memory active & revoked admin token JTI registries for instant server-side logout/session revocation
+const activeAdminSessions = new Map<string, { staffId: string; email: string; issuedAt: number; expMs: number }>();
+const revokedAdminJtis = new Set<string>();
 
 /**
  * Hash a plain password using bcrypt with cryptographic salt rounds.
@@ -59,10 +65,120 @@ export function signCustomerToken(customerId: string, email: string): string {
  */
 export function verifyCustomerToken(token: string): CustomerJwtPayload | null {
   try {
-    return jwt.verify(token, JWT_SECRET) as CustomerJwtPayload;
+    const decoded = jwt.verify(token, JWT_SECRET) as CustomerJwtPayload;
+    if (decoded?.role !== 'customer' || !decoded.customerId) return null;
+    return decoded;
   } catch {
     return null;
   }
+}
+
+export interface AdminJwtPayload {
+  staffId: string;
+  email: string;
+  name: string;
+  role: StaffRole;
+  jti: string;
+  tokenType: 'admin';
+  iat?: number;
+  exp?: number;
+}
+
+/**
+ * Issue a signed short-lived Admin JWT (12h) tracked in active session registry for revocation support.
+ */
+export function signAdminToken(params: {
+  staffId: string;
+  email: string;
+  name: string;
+  role: StaffRole;
+}): string {
+  const jti = `adm_jti_${crypto.randomBytes(16).toString('hex')}`;
+  const nowMs = Date.now();
+  const ttlMs = 12 * 60 * 60 * 1000;
+  activeAdminSessions.set(jti, {
+    staffId: params.staffId,
+    email: params.email,
+    issuedAt: nowMs,
+    expMs: nowMs + ttlMs,
+  });
+
+  return jwt.sign(
+    {
+      staffId: params.staffId,
+      email: params.email,
+      name: params.name,
+      role: params.role,
+      jti,
+      tokenType: 'admin',
+    },
+    ADMIN_JWT_SECRET,
+    { expiresIn: '12h' }
+  );
+}
+
+/**
+ * Verify Admin JWT signature, admin tokenType, and non-revoked session registry state.
+ */
+export function verifyAdminToken(token: string): AdminJwtPayload | null {
+  try {
+    const decoded = jwt.verify(token, ADMIN_JWT_SECRET) as AdminJwtPayload;
+    if (!decoded || decoded.tokenType !== 'admin' || !decoded.jti || !decoded.staffId) {
+      return null;
+    }
+    if (revokedAdminJtis.has(decoded.jti)) {
+      return null;
+    }
+    const active = activeAdminSessions.get(decoded.jti);
+    if (!active || Date.now() > active.expMs) {
+      activeAdminSessions.delete(decoded.jti);
+      return null;
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+export function revokeAdminToken(jti: string): void {
+  if (!jti) return;
+  revokedAdminJtis.add(jti);
+  activeAdminSessions.delete(jti);
+}
+
+export function revokeOtherAdminSessions(keepJti?: string): number {
+  let revoked = 0;
+  for (const jti of Array.from(activeAdminSessions.keys())) {
+    if (jti !== keepJti) {
+      revokedAdminJtis.add(jti);
+      activeAdminSessions.delete(jti);
+      revoked++;
+    }
+  }
+  return revoked;
+}
+
+export function getAdminSessionStats(): { activeCount: number; revokedCount: number } {
+  const now = Date.now();
+  for (const [jti, sess] of activeAdminSessions.entries()) {
+    if (now > sess.expMs) {
+      activeAdminSessions.delete(jti);
+    }
+  }
+  return {
+    activeCount: activeAdminSessions.size,
+    revokedCount: revokedAdminJtis.size,
+  };
+}
+
+/**
+ * Timing-safe string secret check via SHA-256 digest equality (prevents length/timing side channels).
+ */
+export function timingSafeCompareSecret(candidate: string, expected: string): boolean {
+  if (!candidate || !expected) return false;
+  const a = crypto.createHash('sha256').update(candidate).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
 }
 
 /**

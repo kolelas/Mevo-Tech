@@ -3,6 +3,7 @@ import { AdminControlCentre } from './components/AdminControlCentre';
 import { AuthProvider } from './context/AuthContext';
 import { CartProvider, useCart } from './context/CartContext';
 import { ComparisonProvider, useComparison } from './context/ComparisonContext';
+import { PersonalizationProvider, usePersonalization } from './context/PersonalizationContext';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { ProductCard } from './components/ProductCard';
@@ -21,6 +22,7 @@ import { MevoPromoModal } from './components/MevoPromoModal';
 import { ProductComparisonModal } from './components/ProductComparisonModal';
 import { ProductComparisonDock } from './components/ProductComparisonDock';
 import { ComparisonToastNotification } from './components/ComparisonToastNotification';
+import { SponsoredAdCard } from './components/SponsoredAdCard';
 import { useAuth } from './context/AuthContext';
 import { CATEGORIES_DATA, getCategoryBySlug, getCategoryByDbName } from './data/categories';
 import { api } from './services/api';
@@ -57,6 +59,7 @@ export function MainStore() {
   const { isCustomerLoggedIn, openAuthModal } = useAuth();
   const { addItem, restoreAbandonedCart } = useCart();
   const { isComparisonModalOpen, setIsComparisonModalOpen } = useComparison();
+  const { experience, trackEvent } = usePersonalization();
   const [currentView, setCurrentView] = useState<string>('storefront');
   const [recoveryBanner, setRecoveryBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -117,7 +120,7 @@ export function MainStore() {
   useEffect(() => {
     const handleLocationChange = () => {
       const hash = window.location.hash.replace('#', '');
-  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+      const path = window.location.pathname.replace(/^\/+|\/+$/g, '');
 
       if (
         hash === 'storefront' ||
@@ -201,9 +204,13 @@ export function MainStore() {
   }, []);
 
   const navigateToCategory = useCallback((slug: string) => {
+    const config = getCategoryBySlug(slug);
+    if (config) {
+      trackEvent({ type: 'category_view', category: config.dbCategory });
+    }
     navigateToView(`category_${slug}`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [navigateToView]);
+  }, [navigateToView, trackEvent]);
 
   const loadProducts = async () => {
     setIsLoading(true);
@@ -223,6 +230,16 @@ export function MainStore() {
   useEffect(() => {
     loadProducts();
   }, [searchQuery, sortBy]);
+
+  // Debounced search query telemetry for personalization engine
+  useEffect(() => {
+    const clean = searchQuery.trim();
+    if (clean.length < 3) return;
+    const timer = setTimeout(() => {
+      trackEvent({ type: 'search', searchQuery: clean });
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [searchQuery, trackEvent]);
 
   const handleOrderCompleted = (order: Order) => {
     setTrackedOrder(order);
@@ -511,6 +528,78 @@ export function MainStore() {
               </div>
             </section>
 
+            {/* PERSONALIZED STOREFRONT RECOMMENDATIONS & SOFTWARE/SUPPORT PARTNER ENGINE */}
+            {products.length > 0 && (
+              <section className="bg-neutral-100/90 border-b border-neutral-200 py-10">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+                    <div>
+                      <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-orange-100 border border-orange-200 text-orange-800 text-[11px] font-bold uppercase tracking-wider mb-2">
+                        <Sparkles className="w-3.5 h-3.5 text-orange-600" />
+                        <span>
+                          {experience?.tendencies?.personaLabel || 'Personalized Hardware & Software Engine'}
+                        </span>
+                      </div>
+                      <h2 className="text-2xl font-black text-neutral-900 tracking-tight">
+                        Tailored Picks For Your Setup
+                      </h2>
+                      <p className="text-xs text-neutral-600 mt-1 max-w-2xl">
+                        {experience?.tendencies?.personaSummary ||
+                          'Curated store hardware paired with independent Software & IT Support partner tools.'}
+                      </p>
+                    </div>
+
+                    {experience?.tailoredVoucher && (
+                      <div className="bg-white border border-orange-200 rounded-xl px-3.5 py-2 text-xs shadow-2xs flex items-center gap-2 shrink-0">
+                        <Tag className="w-4 h-4 text-orange-600" />
+                        <div>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 block">
+                            Tailored Store Code
+                          </span>
+                          <span className="font-mono font-black text-orange-700">
+                            {experience.tailoredVoucher.code}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                    <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      {(experience?.recommendedProductIds?.length
+                        ? experience.recommendedProductIds
+                            .map((id) => products.find((p) => p.id === id))
+                            .filter((p): p is Product => Boolean(p))
+                        : products
+                      )
+                        .slice(0, 3)
+                        .map((product) => (
+                          <div key={`rec-${product.id}`} className="flex flex-col">
+                            <ProductCard
+                              product={product}
+                              onSelect={(p) => handleSelectProduct(p)}
+                            />
+                            {experience?.recommendedReasons?.[product.id] && (
+                              <p className="text-[11px] text-neutral-600 font-medium mt-1.5 px-1 flex items-center gap-1">
+                                <Sparkles className="w-3 h-3 text-orange-600 shrink-0" />
+                                <span className="truncate">{experience.recommendedReasons[product.id]}</span>
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                    </div>
+
+                    <div className="lg:col-span-4">
+                      <SponsoredAdCard
+                        placement="storefront_tailored"
+                        contextCategory={experience?.tendencies?.topCategories?.[0]?.category}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </section>
+            )}
+
             {/* MERCHANDISING ZONE 1: DEALS OF THE DAY */}
             {dealsOfDayProducts.length > 0 && (
               <section className="bg-neutral-900 text-white py-12 border-b border-neutral-800">
@@ -771,7 +860,7 @@ export function MainStore() {
 }
 
 function isAdminLocation() {
-  const path = window.location.pathname.replace(/\\/+$/, '') || '/';
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
   const hash = window.location.hash.replace(/^#/, '');
   return path === '/admin' || path.startsWith('/admin/') || hash === 'admin';
 }
@@ -794,9 +883,11 @@ export function App() {
   return (
     <AuthProvider>
       <CartProvider>
-        <ComparisonProvider>
-          <MainStore />
-        </ComparisonProvider>
+        <PersonalizationProvider>
+          <ComparisonProvider>
+            <MainStore />
+          </ComparisonProvider>
+        </PersonalizationProvider>
       </CartProvider>
     </AuthProvider>
   );

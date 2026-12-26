@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
+import { SponsoredAdCard } from './SponsoredAdCard';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
+import { usePersonalization } from '../context/PersonalizationContext';
 import { api } from '../services/api';
 import { Order, Product, ProductReview, ShippingAddress, PriceAlert } from '../types';
 import { formatZAR } from '../utils/calculations';
@@ -64,6 +66,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
     emailAbandonedCartReminder,
     dismissAbandonedCart,
   } = useCart();
+  const { experience } = usePersonalization();
 
   const [activeTab, setActiveTab] = useState<'overview' | 'orders' | 'bought' | 'favourites' | 'profile' | 'alerts' | 'saved_carts'>(initialTab);
   const [cartActionNotice, setCartActionNotice] = useState<{
@@ -281,6 +284,9 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
           >
             Return to Store
           </button>
+        </div>
+        <div className="max-w-md mx-auto mt-8 text-left">
+          <SponsoredAdCard placement="customer_dashboard_login" />
         </div>
       </div>
     );
@@ -603,6 +609,51 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                   ))}
                 </div>
               )}
+            </div>
+
+            {/* Tailored Promotions & Partner Software/Support Picks */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-7 bg-gradient-to-br from-neutral-900 via-neutral-900 to-orange-950/60 text-white rounded-2xl p-6 border border-neutral-800 shadow-sm space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-orange-300 bg-orange-950/80 border border-orange-500/40 px-2.5 py-1 rounded-full">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{experience?.tendencies?.personaLabel || 'Tailored Store Promotions'}</span>
+                  </span>
+                  {experience?.tailoredVoucher && (
+                    <span className="font-mono text-xs font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2.5 py-1 rounded-lg">
+                      CODE: {experience.tailoredVoucher.code}
+                    </span>
+                  )}
+                </div>
+                <div>
+                  <h3 className="text-lg font-black text-white">
+                    {experience?.tailoredBanner?.title || 'Personalized Setup Deals & Priority Support'}
+                  </h3>
+                  <p className="text-xs text-neutral-300 mt-1.5 leading-relaxed">
+                    {experience?.tailoredBanner?.subtitle ||
+                      'Based on your hardware history and saved items, enjoy curated discounts across Sandton Depot inventory.'}
+                  </p>
+                </div>
+                {experience?.tendencies?.topCategories && experience.tendencies.topCategories.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {experience.tendencies.topCategories.slice(0, 3).map((cat) => (
+                      <span
+                        key={cat.category}
+                        className="text-[11px] font-semibold bg-white/10 text-neutral-200 px-2.5 py-1 rounded-lg border border-white/10"
+                      >
+                        {cat.category}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="lg:col-span-5">
+                <SponsoredAdCard
+                  placement="customer_overview"
+                  contextCategory={experience?.tendencies?.topCategories?.[0]?.category}
+                />
+              </div>
             </div>
 
             {/* Recoverable Abandoned Carts Spotlight */}

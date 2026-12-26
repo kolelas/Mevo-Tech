@@ -270,6 +270,11 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setAppliedCoupon(coupon);
       setCouponError(null);
+      api.trackBehaviorEvent({
+        type: 'coupon_apply',
+        couponCode: coupon.code,
+        sessionId: cartSessionId,
+      });
       return true;
     } catch (err: any) {
       setCouponError(err.message || 'Invalid or expired coupon code');
@@ -317,6 +322,13 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     setIsDrawerOpen(true);
+    api.trackBehaviorEvent({
+      type: 'cart_add',
+      productId: product.id,
+      category: product.category,
+      brand: product.brand,
+      sessionId: cartSessionId,
+    });
   };
 
   const updateQuantity = (sku: string, quantity: number) => {
@@ -475,6 +487,11 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setWishlist((prev) =>
       prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId]
     );
+    api.trackBehaviorEvent({
+      type: 'wishlist_toggle',
+      productId,
+      sessionId: cartSessionId,
+    });
   };
 
   const isInWishlist = (productId: string) => {

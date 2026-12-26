@@ -1,24 +1,87 @@
 import {
   AbandonedCart,
+  AdminOverviewData,
+  AdminSecurityPosture,
+  AuditLogEntry,
   CouponDiscount,
   CustomerAccount,
+  CustomerAccountStatus,
   CustomerAuthProvider,
   Order,
+  OrderStatus,
+  PaymentAttempt,
   PaymentProvider,
+  PriceAlert,
+  PriceAlertTargetType,
   Product,
+  ProductPlacementSlot,
   ProductReview,
   PromotionalBanner,
   RecoveredCartResponse,
   ShippingAddress,
   ShippingMethod,
+  StaffMember,
+  StaffRole,
+  StockMovement,
+  StockReservation,
   StoreSettings,
-  PriceAlert,
-  PriceAlertTargetType,
+  SupportTicket,
+  SupportTicketPriority,
+  SupportTicketStatus,
+  AdminCustomerDossier,
+  CustomerBehaviorEventType,
+  TailoredExperiencePayload,
+  ThirdPartyAdOffer,
 } from '../types';
 
 const CUSTOMER_TOKEN_KEY = 'mevo_customer_token_v1';
 const CUSTOMER_SESSION_KEY = 'mevo_tech_customer_session_v2';
 const CART_SESSION_ID_KEY = 'mevo_cart_session_id';
+
+// Admin session JWT is stored strictly in JS memory (never localStorage or sessionStorage)
+let inMemoryAdminToken: string | null = null;
+let onAdminUnauthorizedCallback: (() => void) | null = null;
+
+async function parseJsonSafe(res: Response): Promise<any> {
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { success: false, error: `Unexpected server response (${res.status})` };
+  }
+}
+
+function getAdminHeaders(jsonBody = true): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (jsonBody) headers['Content-Type'] = 'application/json';
+  if (inMemoryAdminToken) {
+    headers['Authorization'] = `Bearer ${inMemoryAdminToken}`;
+  }
+  return headers;
+}
+
+async function adminRequest<T = any>(
+  url: string,
+  init?: RequestInit & { skipUnauthorizedNotify?: boolean }
+): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      ...getAdminHeaders(Boolean(init?.body)),
+      ...(init?.headers as Record<string, string> | undefined),
+    },
+  });
+  const data = await parseJsonSafe(res);
+  if (res.status === 401 && !init?.skipUnauthorizedNotify) {
+    inMemoryAdminToken = null;
+    if (onAdminUnauthorizedCallback) onAdminUnauthorizedCallback();
+  }
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
 
 function readStoredCustomerSummary(): { id?: string; email?: string } {
   try {
@@ -200,6 +263,45 @@ export const api = {
     const data = await res.json();
     if (!data.success) throw new Error(data.error || 'Failed to load active promotions');
     return data.banners;
+  },
+
+  // Site-Wide Personalization & Behavioral Telemetry
+  async trackBehaviorEvent(payload: {
+    type: CustomerBehaviorEventType;
+    productId?: string;
+    category?: string;
+    brand?: string;
+    searchQuery?: string;
+    couponCode?: string;
+    adOfferId?: string;
+    sessionId?: string;
+  }): Promise<void> {
+    try {
+      await fetch('/api/personalization/track', {
+        method: 'POST',
+        headers: this.getCustomerAuthHeaders({ sessionId: payload.sessionId }),
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      // Non-blocking analytics failure
+    }
+  },
+
+  async getPersonalizedExperience(options?: {
+    contextCategory?: string;
+    sessionId?: string;
+  }): Promise<TailoredExperiencePayload> {
+    const qs = new URLSearchParams();
+    if (options?.contextCategory) qs.set('contextCategory', options.contextCategory);
+    if (options?.sessionId) qs.set('sessionId', options.sessionId);
+    const res = await fetch(`/api/personalization/experience?${qs.toString()}`, {
+      headers: this.getCustomerAuthHeaders({ sessionId: options?.sessionId }),
+    });
+    const data = await parseJsonSafe(res);
+    if (!res.ok || !data?.success) {
+      throw new Error(data?.error || 'Failed to load personalized storefront experience');
+    }
+    return data.experience;
   },
 
   // Customer JWT & Identity Header Helpers
@@ -595,6 +697,512 @@ export const api = {
     const data = await res.json();
     if (!data.success) throw new Error(data.error || 'Failed to simulate price drop');
     return data;
+  },
+
+  // ---- Admin Control Centre Client (Strictly In-Memory Bearer JWT) ----
+
+  getAdminToken(): string | null {
+    return inMemoryAdminToken;
+  },
+
+  setAdminToken(token: string | null): void {
+    inMemoryAdminToken = token;
+  },
+
+  setAdminUnauthorizedHandler(cb: (() => void) | null): void {
+    onAdminUnauthorizedCallback = cb;
+  },
+
+  async getAdminAuthStatus(): Promise<{
+    setupRequired: boolean;
+    configuredViaEnv: boolean;
+    authenticated: boolean;
+    admin: StaffMember | null;
+  }> {
+    return adminRequest('/api/admin/auth/status', { skipUnauthorizedNotify: true });
+  },
+
+  async bootstrapAdminAccess(params: {
+    email: string;
+    name?: string;
+    password: string;
+  }): Promise<{ token: string; admin: StaffMember }> {
+    const data = await adminRequest<{ success: true; token: string; admin: StaffMember }>(
+      '/api/admin/auth/bootstrap',
+      {
+        method: 'POST',
+        body: JSON.stringify(params),
+        skipUnauthorizedNotify: true,
+      }
+    );
+    inMemoryAdminToken = data.token;
+    return { token: data.token, admin: data.admin };
+  },
+
+  async loginAdmin(params: {
+    email?: string;
+    password: string;
+  }): Promise<{ token: string; admin: StaffMember }> {
+    const data = await adminRequest<{ success: true; token: string; admin: StaffMember }>(
+      '/api/admin/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify(params),
+        skipUnauthorizedNotify: true,
+      }
+    );
+    inMemoryAdminToken = data.token;
+    return { token: data.token, admin: data.admin };
+  },
+
+  async logoutAdmin(): Promise<void> {
+    try {
+      if (inMemoryAdminToken) {
+        await adminRequest('/api/admin/auth/logout', {
+          method: 'POST',
+          skipUnauthorizedNotify: true,
+        });
+      }
+    } finally {
+      inMemoryAdminToken = null;
+    }
+  },
+
+  async getAdminOverview(timeframe = 'Last 30 Days'): Promise<AdminOverviewData> {
+    const data = await adminRequest<{ success: true; overview: AdminOverviewData }>(
+      `/api/admin/overview?timeframe=${encodeURIComponent(timeframe)}`
+    );
+    return data.overview;
+  },
+
+  async getAdminOrders(filters?: { status?: string; search?: string }): Promise<Order[]> {
+    const qs = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') qs.set('status', filters.status);
+    if (filters?.search) qs.set('search', filters.search);
+    const data = await adminRequest<{ success: true; orders: Order[] }>(
+      `/api/admin/orders?${qs.toString()}`
+    );
+    return data.orders || [];
+  },
+
+  async updateAdminOrder(
+    reference: string,
+    payload: {
+      nextStatus?: OrderStatus;
+      note?: string;
+      courierName?: string;
+      trackingNumber?: string;
+      trackingUrl?: string;
+    }
+  ): Promise<Order> {
+    const data = await adminRequest<{ success: true; order: Order }>(
+      `/api/admin/orders/${encodeURIComponent(reference)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+    return data.order;
+  },
+
+  async getAdminProducts(): Promise<Product[]> {
+    const data = await adminRequest<{ success: true; products: Product[] }>('/api/admin/products');
+    return data.products || [];
+  },
+
+  async createAdminProduct(payload: {
+    name: string;
+    sku: string;
+    brand: string;
+    category: string;
+    tagline?: string;
+    description?: string;
+    priceCents: number;
+    promotionalPriceCents?: number;
+    onHandQuantity: number;
+    lowStockThreshold?: number;
+    primaryImage?: string;
+    placementSlot?: ProductPlacementSlot;
+    isFeatured?: boolean;
+    isNewArrival?: boolean;
+  }): Promise<Product> {
+    const data = await adminRequest<{ success: true; product: Product }>('/api/admin/products', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.product;
+  },
+
+  async updateAdminProduct(
+    productId: string,
+    updates: Partial<{
+      name: string;
+      sku: string;
+      brand: string;
+      subCategory: string;
+      tagline: string;
+      description: string;
+      category: string;
+      priceCents: number;
+      promotionalPriceCents: number | null;
+      costPriceCents: number;
+      lowStockThreshold: number;
+      warrantyPeriodMonths: number;
+      primaryImage: string;
+      images: string[];
+      specifications: Array<{ group: string; name: string; value: string }>;
+      variants: Array<{
+        id: string;
+        sku: string;
+        title: string;
+        attributeName: string;
+        attributeValue: string;
+        priceCents: number;
+        promotionalPriceCents?: number;
+        onHandQuantity: number;
+        reservedQuantity: number;
+      }>;
+      isActive: boolean;
+      isFeatured: boolean;
+      isNewArrival: boolean;
+      placementSlot: ProductPlacementSlot;
+      isPinnedToTop: boolean;
+    }>
+  ): Promise<Product> {
+    const data = await adminRequest<{ success: true; product: Product }>(
+      `/api/admin/products/${encodeURIComponent(productId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      }
+    );
+    return data.product;
+  },
+
+  async duplicateAdminProduct(productId: string): Promise<Product> {
+    const data = await adminRequest<{ success: true; product: Product }>(
+      `/api/admin/products/${encodeURIComponent(productId)}/duplicate`,
+      {
+        method: 'POST',
+      }
+    );
+    return data.product;
+  },
+
+  async getAdminInventory(): Promise<{
+    products: Product[];
+    movements: StockMovement[];
+    reservations: StockReservation[];
+    lowStockCount: number;
+  }> {
+    return adminRequest('/api/admin/inventory');
+  },
+
+  async adjustAdminInventoryStock(
+    productId: string,
+    payload: {
+      quantityChange: number;
+      type: 'RECEIPT' | 'ADJUSTMENT' | 'DAMAGE' | 'RETURN';
+      reason: string;
+      variantId?: string;
+    }
+  ): Promise<{ product: Product; movement: StockMovement }> {
+    return adminRequest(`/api/admin/inventory/${encodeURIComponent(productId)}/adjust`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getAdminCustomers(filters?: { status?: string; search?: string }): Promise<CustomerAccount[]> {
+    const qs = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') qs.set('status', filters.status);
+    if (filters?.search) qs.set('search', filters.search);
+    const data = await adminRequest<{ success: true; customers: CustomerAccount[] }>(
+      `/api/admin/customers?${qs.toString()}`
+    );
+    return data.customers || [];
+  },
+
+  async updateAdminCustomerStatus(
+    customerId: string,
+    payload: { status: CustomerAccountStatus; reason?: string }
+  ): Promise<CustomerAccount> {
+    const data = await adminRequest<{ success: true; customer: CustomerAccount }>(
+      `/api/admin/customers/${encodeURIComponent(customerId)}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+    return data.customer;
+  },
+
+  async getAdminCustomerDossier(customerId: string): Promise<AdminCustomerDossier> {
+    const data = await adminRequest<{ success: true; dossier: AdminCustomerDossier }>(
+      `/api/admin/customers/${encodeURIComponent(customerId)}/dossier`
+    );
+    return data.dossier;
+  },
+
+  async getAdminPayments(): Promise<{
+    attempts: Array<PaymentAttempt & { customerName: string; customerEmail: string; orderStatus: OrderStatus }>;
+    totalSettledCents: number;
+    failedCount: number;
+    pendingCount: number;
+    gateways: StoreSettings;
+  }> {
+    return adminRequest('/api/admin/payments');
+  },
+
+  async reconcileAdminPayment(
+    reference: string,
+    payload: { action: 'reconcile_paid' | 'refund'; note?: string }
+  ): Promise<Order> {
+    const data = await adminRequest<{ success: true; order: Order }>(
+      `/api/admin/payments/${encodeURIComponent(reference)}/reconcile`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    return data.order;
+  },
+
+  async getAdminSupportTickets(filters?: {
+    status?: string;
+    priority?: string;
+    search?: string;
+  }): Promise<SupportTicket[]> {
+    const qs = new URLSearchParams();
+    if (filters?.status && filters.status !== 'ALL') qs.set('status', filters.status);
+    if (filters?.priority && filters.priority !== 'ALL') qs.set('priority', filters.priority);
+    if (filters?.search) qs.set('search', filters.search);
+    const data = await adminRequest<{ success: true; tickets: SupportTicket[] }>(
+      `/api/admin/tickets?${qs.toString()}`
+    );
+    return data.tickets || [];
+  },
+
+  async createAdminSupportTicket(payload: {
+    customerName: string;
+    customerEmail: string;
+    subject: string;
+    message: string;
+    category?: SupportTicket['category'];
+    priority?: SupportTicketPriority;
+    orderReference?: string;
+  }): Promise<SupportTicket> {
+    const data = await adminRequest<{ success: true; ticket: SupportTicket }>('/api/admin/tickets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.ticket;
+  },
+
+  async updateAdminSupportTicket(
+    id: string,
+    payload: {
+      status?: SupportTicketStatus;
+      priority?: SupportTicketPriority;
+      assignedToId?: string;
+      replyMessage?: string;
+    }
+  ): Promise<SupportTicket> {
+    const data = await adminRequest<{ success: true; ticket: SupportTicket }>(
+      `/api/admin/tickets/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+    return data.ticket;
+  },
+
+  async getAdminPromotions(): Promise<{ coupons: CouponDiscount[]; banners: PromotionalBanner[] }> {
+    return adminRequest('/api/admin/promotions');
+  },
+
+  async saveAdminCoupon(payload: {
+    code: string;
+    type: 'PERCENTAGE' | 'FIXED_CENTS';
+    value: number;
+    minOrderCents: number;
+    description: string;
+    maxUses?: number;
+    isActive?: boolean;
+  }): Promise<CouponDiscount> {
+    const data = await adminRequest<{ success: true; coupon: CouponDiscount }>(
+      '/api/admin/promotions/coupons',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    return data.coupon;
+  },
+
+  async deleteAdminCoupon(code: string): Promise<void> {
+    await adminRequest(`/api/admin/promotions/coupons/${encodeURIComponent(code)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async updateAdminBanner(
+    id: string,
+    updates: Partial<{ title: string; subtitle: string; discountCode: string; isActive: boolean }>
+  ): Promise<PromotionalBanner> {
+    const data = await adminRequest<{ success: true; banner: PromotionalBanner }>(
+      `/api/admin/promotions/banners/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      }
+    );
+    return data.banner;
+  },
+
+  async getAdminAdOffers(): Promise<ThirdPartyAdOffer[]> {
+    const data = await adminRequest<{ success: true; offers: ThirdPartyAdOffer[] }>('/api/admin/ad-offers');
+    return data.offers || [];
+  },
+
+  async saveAdminAdOffer(payload: Partial<ThirdPartyAdOffer>): Promise<ThirdPartyAdOffer> {
+    const data = await adminRequest<{ success: true; offer: ThirdPartyAdOffer }>('/api/admin/ad-offers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.offer;
+  },
+
+  async deleteAdminAdOffer(id: string): Promise<void> {
+    await adminRequest(`/api/admin/ad-offers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async getAdminReport(
+    type: 'sales' | 'inventory' | 'vat' | 'abandoned_carts',
+    timeframe?: string
+  ): Promise<{
+    reportTitle: string;
+    generatedAt: string;
+    headers: string[];
+    rows: Array<Array<string | number>>;
+    summary: Record<string, string | number>;
+    csvContent: string;
+  }> {
+    const qs = new URLSearchParams({ type });
+    if (timeframe) qs.set('timeframe', timeframe);
+    const data = await adminRequest<{ success: true; report: any }>(`/api/admin/reports?${qs.toString()}`);
+    return data.report;
+  },
+
+  async downloadAdminReportCsv(type: 'sales' | 'inventory' | 'vat' | 'abandoned_carts'): Promise<{
+    filename: string;
+    csvText: string;
+  }> {
+    const res = await fetch(`/api/admin/reports/export?type=${encodeURIComponent(type)}`, {
+      headers: getAdminHeaders(false),
+    });
+    if (res.status === 401) {
+      inMemoryAdminToken = null;
+      if (onAdminUnauthorizedCallback) onAdminUnauthorizedCallback();
+      throw new Error('Administrator session expired. Please sign in again.');
+    }
+    if (!res.ok) {
+      const err = await parseJsonSafe(res);
+      throw new Error(err?.error || 'Failed to download report CSV');
+    }
+    const csvText = await res.text();
+    const filename = `mevotech-${type}-${new Date().toISOString().slice(0, 10)}.csv`;
+    return { filename, csvText };
+  },
+
+  async getAdminSettings(): Promise<StoreSettings> {
+    const data = await adminRequest<{ success: true; settings: StoreSettings }>('/api/admin/settings');
+    return data.settings;
+  },
+
+  async updateAdminSettings(updates: Partial<StoreSettings>): Promise<StoreSettings> {
+    const data = await adminRequest<{ success: true; settings: StoreSettings }>('/api/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify(updates),
+    });
+    return data.settings;
+  },
+
+  async getAdminStaff(): Promise<StaffMember[]> {
+    const data = await adminRequest<{ success: true; staff: StaffMember[] }>('/api/admin/staff');
+    return data.staff || [];
+  },
+
+  async createAdminStaff(payload: {
+    name: string;
+    email: string;
+    role: StaffRole;
+    department: string;
+    password: string;
+  }): Promise<StaffMember> {
+    const data = await adminRequest<{ success: true; staff: StaffMember }>('/api/admin/staff', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.staff;
+  },
+
+  async updateAdminStaff(
+    id: string,
+    updates: { role?: StaffRole; status?: 'active' | 'suspended'; department?: string }
+  ): Promise<StaffMember> {
+    const data = await adminRequest<{ success: true; staff: StaffMember }>(
+      `/api/admin/staff/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      }
+    );
+    return data.staff;
+  },
+
+  async deleteAdminStaff(id: string): Promise<void> {
+    await adminRequest(`/api/admin/staff/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async getAdminSecurityPosture(): Promise<AdminSecurityPosture> {
+    const data = await adminRequest<{ success: true; posture: AdminSecurityPosture }>('/api/admin/security');
+    return data.posture;
+  },
+
+  async revokeOtherAdminSessions(): Promise<number> {
+    const data = await adminRequest<{ success: true; revokedCount: number }>(
+      '/api/admin/security/revoke-others',
+      { method: 'POST' }
+    );
+    return data.revokedCount;
+  },
+
+  async changeAdminPassword(payload: { currentPassword: string; newPassword: string }): Promise<void> {
+    await adminRequest('/api/admin/security/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getAdminAuditLogs(filters?: {
+    category?: string;
+    severity?: string;
+    search?: string;
+  }): Promise<AuditLogEntry[]> {
+    const qs = new URLSearchParams();
+    if (filters?.category && filters.category !== 'ALL') qs.set('category', filters.category);
+    if (filters?.severity && filters.severity !== 'ALL') qs.set('severity', filters.severity);
+    if (filters?.search) qs.set('search', filters.search);
+    const data = await adminRequest<{ success: true; logs: AuditLogEntry[] }>(
+      `/api/admin/audit-logs?${qs.toString()}`
+    );
+    return data.logs || [];
   },
 };
 

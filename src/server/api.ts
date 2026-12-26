@@ -2,15 +2,77 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { db } from './db';
 import { getPaymentProvider } from './payment';
 import { calculateCartTotals, generateOrderReference, verifyPaymentAmount } from '../utils/calculations';
-import { Order, OrderItemSnapshot, PaymentAttempt, PaymentProvider, AuditLogEntry } from '../types';
 import {
+  CustomerBehaviorEventType,
+  Order,
+  OrderItemSnapshot,
+  OrderStatus,
+  PaymentAttempt,
+  PaymentProvider,
+  StaffRole,
+} from '../types';
+import {
+  AdminJwtPayload,
   apiRateLimiter,
   authRateLimiter,
   checkoutRateLimiter,
   emailFormRateLimiter,
-  verifyCustomerToken,
+  revokeAdminToken,
+  revokeOtherAdminSessions,
   sanitizeCustomerProfileUpdates,
+  verifyAdminToken,
+  verifyCustomerToken,
 } from './security';
+
+export interface AdminRequest extends Request {
+  admin?: AdminJwtPayload;
+}
+
+function requireAdmin(allowedRoles?: StaffRole[]) {
+  return (req: AdminRequest, res: Response, next: NextFunction) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({
+        success: false,
+        error: 'Administrator authentication required. Please sign in to the Admin Control Centre.',
+      });
+    }
+
+    const token = authHeader.substring(7).trim();
+    const decoded = verifyAdminToken(token);
+    if (!decoded) {
+      return res.status(401).json({
+        success: false,
+        error: 'Your administrator session has expired or was signed out. Please sign in again.',
+      });
+    }
+
+    const staffMember = db.getStaffMembers().find((s) => s.id === decoded.staffId);
+    if (staffMember && staffMember.status === 'suspended') {
+      revokeAdminToken(decoded.jti);
+      return res.status(403).json({
+        success: false,
+        error: 'This staff account has been suspended by an administrator.',
+      });
+    }
+
+    const effectiveRole: StaffRole = staffMember?.role || decoded.role;
+    if (allowedRoles && allowedRoles.length > 0 && !allowedRoles.includes(effectiveRole)) {
+      return res.status(403).json({
+        success: false,
+        error: `Access denied: Role "${effectiveRole}" is not authorized for this operation.`,
+      });
+    }
+
+    req.admin = {
+      ...decoded,
+      role: effectiveRole,
+      name: staffMember?.name || decoded.name,
+      email: staffMember?.email || decoded.email,
+    };
+    next();
+  };
+}
 
 export const apiRouter = Router();
 
@@ -850,6 +912,97 @@ apiRouter.get('/promotions/active', (_req: Request, res: Response) => {
   }
 });
 
+// ---- Personalization & Targeted Software/Support Ad Engine ----
+
+const VALID_BEHAVIOR_TYPES: CustomerBehaviorEventType[] = [
+  'product_view',
+  'category_view',
+  'search',
+  'cart_add',
+  'wishlist_toggle',
+  'coupon_apply',
+  'ad_impression',
+  'ad_click',
+];
+
+function getVerifiedCustomerFromBearer(req: Request): {
+  customerId?: string;
+  customerEmail?: string;
+  sessionId?: string;
+} {
+  let customerId: string | undefined;
+  let customerEmail: string | undefined;
+
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.substring(7).trim();
+    const decoded = verifyCustomerToken(token);
+    if (decoded) {
+      customerId = decoded.customerId;
+      customerEmail = decoded.email;
+    }
+  }
+
+  const rawSession =
+    (req.headers['x-cart-session-id'] as string | undefined) ||
+    (req.query.sessionId as string | undefined) ||
+    (typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined);
+
+  return {
+    customerId,
+    customerEmail,
+    sessionId: rawSession && rawSession.trim() !== '' ? rawSession.trim() : undefined,
+  };
+}
+
+apiRouter.post('/personalization/track', apiRateLimiter, (req: Request, res: Response) => {
+  try {
+    const { type, productId, category, brand, searchQuery, couponCode, adOfferId } = req.body || {};
+    if (!VALID_BEHAVIOR_TYPES.includes(type)) {
+      return res.status(400).json({ success: false, error: 'Invalid behavior telemetry event type.' });
+    }
+
+    const verified = getVerifiedCustomerFromBearer(req);
+    const event = db.recordBehaviorEvent({
+      type,
+      customerId: verified.customerId,
+      customerEmail: verified.customerEmail,
+      sessionId: verified.sessionId,
+      productId: typeof productId === 'string' ? productId : undefined,
+      category: typeof category === 'string' ? category : undefined,
+      brand: typeof brand === 'string' ? brand : undefined,
+      searchQuery: typeof searchQuery === 'string' ? searchQuery : undefined,
+      couponCode: typeof couponCode === 'string' ? couponCode : undefined,
+      adOfferId: typeof adOfferId === 'string' ? adOfferId : undefined,
+    });
+
+    res.status(201).json({ success: true, eventId: event.id });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+apiRouter.get('/personalization/experience', apiRateLimiter, (req: Request, res: Response) => {
+  try {
+    const verified = getVerifiedCustomerFromBearer(req);
+    const contextCategory =
+      typeof req.query.contextCategory === 'string' && req.query.contextCategory.trim() !== ''
+        ? req.query.contextCategory.trim()
+        : undefined;
+
+    const experience = db.getPersonalizedExperience({
+      customerId: verified.customerId,
+      customerEmail: verified.customerEmail,
+      sessionId: verified.sessionId,
+      contextCategory,
+    });
+
+    res.json({ success: true, experience });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 
 
 // ---- Customer Accounts & Portal API ----
@@ -1259,23 +1412,37 @@ apiRouter.post('/newsletter/subscribe', emailFormRateLimiter, (req: Request, res
 
 apiRouter.post('/contact/send', emailFormRateLimiter, (req: Request, res: Response) => {
   try {
-    const { name, email, subject, message } = req.body;
+    const { name, email, subject, message, orderReference } = req.body;
     if (!name || !email || !message) {
       return res.status(400).json({ success: false, error: 'Name, email, and message are required.' });
     }
+
+    const ticket = db.createSupportTicket({
+      customerName: String(name),
+      customerEmail: String(email),
+      subject: String(subject || 'General Storefront Inquiry'),
+      message: String(message),
+      category: orderReference ? 'order_delivery' : 'general',
+      priority: 'medium',
+      orderReference: orderReference ? String(orderReference) : undefined,
+    });
 
     db.recordAuditLog({
       actor: email.trim().toLowerCase(),
       role: 'guest',
       action: 'CONTACT_FORM_SUBMISSION',
       targetType: 'SUPPORT',
-      targetId: email.trim().toLowerCase(),
+      targetId: ticket.reference,
       category: 'system',
       severity: 'info',
-      details: `Customer inquiry received from ${name} (${email}): ${subject || 'General Inquiry'}`,
+      details: `Support ticket ${ticket.reference} created from ${name} (${email}): ${subject || 'General Inquiry'}`,
     });
 
-    res.json({ success: true, message: 'Your message has been sent to MEVO TECH Support.' });
+    res.json({
+      success: true,
+      ticketReference: ticket.reference,
+      message: `Your message has been logged as Ticket ${ticket.reference} with MEVO TECH Support.`,
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -1297,6 +1464,871 @@ apiRouter.post('/products/:productId/simulate-price-drop', (req: Request, res: R
     res.status(400).json({ success: false, error: error.message });
   }
 });
+
+// =========================================================================
+// ---- SECURED ADMIN CONTROL CENTRE API (/api/admin/*) ----
+// =========================================================================
+
+// Public auth status check (never discloses credentials)
+apiRouter.get('/admin/auth/status', (req: Request, res: Response) => {
+  try {
+    const meta = db.getAdminAuthStatusMeta();
+    let authenticated = false;
+    let admin: any = null;
+
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const decoded = verifyAdminToken(authHeader.substring(7).trim());
+      if (decoded) {
+        const staffMember = db.getStaffMembers().find((s) => s.id === decoded.staffId);
+        if (!staffMember || staffMember.status !== 'suspended') {
+          authenticated = true;
+          admin = staffMember || {
+            id: decoded.staffId,
+            email: decoded.email,
+            name: decoded.name,
+            role: decoded.role,
+            status: 'active',
+            department: 'Operations',
+            hasPassword: true,
+            createdAt: new Date().toISOString(),
+          };
+        }
+      }
+    }
+
+    res.json({
+      success: true,
+      ...meta,
+      authenticated,
+      admin,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// First-run initial administrator claim (locks permanently once configured)
+apiRouter.post('/admin/auth/bootstrap', authRateLimiter, (req: Request, res: Response) => {
+  try {
+    const { email, name, password } = req.body || {};
+    const result = db.claimInitialAdminAccess({ email, name, password });
+    if (!result.success) {
+      return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+    }
+    res.json({
+      success: true,
+      token: result.token,
+      admin: result.admin,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Administrator & staff login
+apiRouter.post('/admin/auth/login', authRateLimiter, (req: Request, res: Response) => {
+  try {
+    const { email, password } = req.body || {};
+    const result = db.authenticateAdmin({ email, password });
+    if (!result.success) {
+      return res.status(result.statusCode || 401).json({ success: false, error: result.error });
+    }
+    res.json({
+      success: true,
+      token: result.token,
+      admin: result.admin,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Server-side token revocation logout
+apiRouter.post('/admin/auth/logout', requireAdmin(), (req: AdminRequest, res: Response) => {
+  try {
+    if (req.admin) {
+      revokeAdminToken(req.admin.jti);
+      db.recordAuditLog({
+        actor: req.admin.email,
+        role: req.admin.role,
+        action: 'ADMIN_LOGOUT',
+        targetType: 'AUTH',
+        targetId: req.admin.staffId,
+        category: 'auth',
+        severity: 'info',
+        details: `Administrator ${req.admin.email} signed out cleanly and revoked active session token.`,
+      });
+    }
+    res.json({ success: true, message: 'Signed out cleanly and invalidated admin session.' });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Dashboard KPIs, chart, recent orders, top products, system health, notifications
+apiRouter.get('/admin/overview', apiRateLimiter, requireAdmin(), (req: AdminRequest, res: Response) => {
+  try {
+    const timeframe = typeof req.query.timeframe === 'string' ? req.query.timeframe : 'Last 30 Days';
+    const overview = db.getAdminOverview(timeframe);
+    res.json({ success: true, overview });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Orders Management
+apiRouter.get(
+  '/admin/orders',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin', 'fulfilment_manager', 'customer_support']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+      const orders = db.getAdminOrders({ status, search });
+      res.json({ success: true, count: orders.length, orders });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.patch(
+  '/admin/orders/:reference',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin', 'fulfilment_manager']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const { nextStatus, note, courierName, trackingNumber, trackingUrl } = req.body || {};
+      const result = db.updateAdminOrder({
+        reference: req.params.reference,
+        nextStatus: nextStatus as OrderStatus | undefined,
+        note,
+        courierName,
+        trackingNumber,
+        trackingUrl,
+        updatedBy: req.admin?.name || req.admin?.email || 'Admin',
+      });
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.json({ success: true, order: result.order });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// Products Management (includes inactive / draft items)
+apiRouter.get(
+  '/admin/products',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin', 'inventory_manager']),
+  (_req: AdminRequest, res: Response) => {
+    try {
+      const products = db.getProducts({ onlyActive: false });
+      res.json({ success: true, count: products.length, products });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/admin/products',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin', 'inventory_manager']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const result = db.createAdminProduct(
+        req.body || {},
+        req.admin?.name || req.admin?.email || 'Admin'
+      );
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.status(201).json({ success: true, product: result.product });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.patch(
+  '/admin/products/:id',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin', 'inventory_manager']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const result = db.updateAdminProduct(
+        req.params.id,
+        req.body || {},
+        req.admin?.name || req.admin?.email || 'Admin'
+      );
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.json({ success: true, product: result.product });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/admin/products/:id/duplicate',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin', 'inventory_manager']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const result = db.duplicateAdminProduct(
+        req.params.id,
+        req.admin?.name || req.admin?.email || 'Admin'
+      );
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.status(201).json({ success: true, product: result.product });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// Inventory & Stock Movements
+apiRouter.get(
+  '/admin/inventory',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin', 'inventory_manager']),
+  (_req: AdminRequest, res: Response) => {
+    try {
+      const inventory = db.getAdminInventory();
+      res.json({ success: true, ...inventory });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/admin/inventory/:productId/adjust',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin', 'inventory_manager']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const { quantityChange, type, reason, variantId } = req.body || {};
+      const validTypes = ['RECEIPT', 'ADJUSTMENT', 'DAMAGE', 'RETURN'];
+      const movementType = validTypes.includes(type) ? type : 'ADJUSTMENT';
+
+      const result = db.adjustInventoryStock({
+        productId: req.params.productId,
+        variantId: typeof variantId === 'string' && variantId.trim() ? variantId.trim() : undefined,
+        quantityChange: Number(quantityChange),
+        type: movementType,
+        reason: String(reason || 'Manual depot adjustment'),
+        actor: req.admin?.name || req.admin?.email || 'Inventory Admin',
+      });
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.json({ success: true, product: result.product, movement: result.movement });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// Customers & Account Governance
+apiRouter.get(
+  '/admin/customers',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin', 'customer_support']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+      const customers = db.getAdminCustomers({ status, search });
+      res.json({ success: true, count: customers.length, customers });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.get(
+  '/admin/customers/:id/dossier',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin', 'customer_support']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const dossier = db.getAdminCustomerDossier(req.params.id);
+      if (!dossier) {
+        return res.status(404).json({ success: false, error: 'Customer account not found' });
+      }
+      res.json({ success: true, dossier });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.patch(
+  '/admin/customers/:id/status',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const { status, reason } = req.body || {};
+      if (status !== 'active' && status !== 'restricted' && status !== 'blocked') {
+        return res.status(400).json({ success: false, error: 'Status must be active, restricted, or blocked.' });
+      }
+      const result = db.updateCustomerAccountStatus({
+        customerId: req.params.id,
+        status,
+        reason,
+        actor: req.admin?.email || 'Admin',
+      });
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.json({ success: true, customer: result.customer });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// Payments & Reconciliation
+apiRouter.get(
+  '/admin/payments',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (_req: AdminRequest, res: Response) => {
+    try {
+      const payments = db.getAdminPaymentsSummary();
+      res.json({ success: true, ...payments });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/admin/payments/:reference/reconcile',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const { action, note } = req.body || {};
+      const order = db.getOrderByReference(req.params.reference);
+      if (!order) {
+        return res.status(404).json({ success: false, error: `Order ${req.params.reference} not found.` });
+      }
+      const actor = req.admin?.name || req.admin?.email || 'Admin Finance';
+
+      if (action === 'reconcile_paid') {
+        if (order.status === 'PAYMENT_FAILED' || order.status === 'PAYMENT_CANCELLED' || order.status === 'PAYMENT_EXPIRED') {
+          const step1 = db.updateAdminOrder({
+            reference: order.reference,
+            nextStatus: 'PENDING_PAYMENT',
+            note: 'Payment session reopened for manual settlement reconciliation',
+            updatedBy: actor,
+          });
+          if (!step1.success) {
+            return res.status(400).json({ success: false, error: step1.error });
+          }
+        }
+        const targetStatus: OrderStatus = order.status === 'FULFILMENT_ON_HOLD' ? 'PROCESSING' : 'PAID';
+        const result = db.updateAdminOrder({
+          reference: order.reference,
+          nextStatus: targetStatus,
+          note: note || `Payment manually reconciled & confirmed by ${actor}`,
+          updatedBy: actor,
+        });
+        if (!result.success) {
+          return res.status(400).json({ success: false, error: result.error });
+        }
+        return res.json({ success: true, order: result.order });
+      }
+
+      if (action === 'refund') {
+        if (order.status === 'PROCESSING' || order.status === 'SHIPPED') {
+          const step1 = db.updateAdminOrder({
+            reference: order.reference,
+            nextStatus: 'REFUND_PENDING',
+            note: note || `Refund initiated by ${actor}`,
+            updatedBy: actor,
+          });
+          if (!step1.success) {
+            return res.status(400).json({ success: false, error: step1.error });
+          }
+        }
+        const result = db.updateAdminOrder({
+          reference: order.reference,
+          nextStatus: 'REFUNDED',
+          note: note || `Order refunded cleanly by ${actor}`,
+          updatedBy: actor,
+        });
+        if (!result.success) {
+          return res.status(400).json({ success: false, error: result.error });
+        }
+        return res.json({ success: true, order: result.order });
+      }
+
+      return res.status(400).json({ success: false, error: 'action must be reconcile_paid or refund.' });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// Support Tickets Desk
+apiRouter.get(
+  '/admin/tickets',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin', 'customer_support', 'fulfilment_manager']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const priority = typeof req.query.priority === 'string' ? req.query.priority : undefined;
+      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+      const tickets = db.getSupportTickets({ status, priority, search });
+      res.json({ success: true, count: tickets.length, tickets });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/admin/tickets',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin', 'customer_support', 'fulfilment_manager']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const { customerName, customerEmail, subject, message, category, priority, orderReference } = req.body || {};
+      if (!customerName || !customerEmail || !subject || !message) {
+        return res.status(400).json({
+          success: false,
+          error: 'Customer name, email, subject, and message are required.',
+        });
+      }
+      const ticket = db.createSupportTicket({
+        customerName,
+        customerEmail,
+        subject,
+        message,
+        category,
+        priority,
+        orderReference,
+      });
+      res.status(201).json({ success: true, ticket });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.patch(
+  '/admin/tickets/:id',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin', 'customer_support', 'fulfilment_manager']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const { status, priority, assignedToId, replyMessage } = req.body || {};
+      const result = db.updateSupportTicket({
+        id: req.params.id,
+        status,
+        priority,
+        assignedToId,
+        replyMessage,
+        actorName: req.admin?.name || req.admin?.email || 'Support Agent',
+        actorRole: req.admin?.role || 'customer_support',
+      });
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.json({ success: true, ticket: result.ticket });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// Promotions & Banners
+apiRouter.get(
+  '/admin/promotions',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (_req: AdminRequest, res: Response) => {
+    try {
+      const data = db.getAdminPromotions();
+      res.json({ success: true, ...data });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/admin/promotions/coupons',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const result = db.createOrUpdateCoupon(
+        req.body || {},
+        req.admin?.email || 'Admin'
+      );
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.json({ success: true, coupon: result.coupon });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.delete(
+  '/admin/promotions/coupons/:code',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const deleted = db.deleteCoupon(req.params.code, req.admin?.email || 'Admin');
+      if (!deleted) {
+        return res.status(404).json({ success: false, error: 'Coupon code not found' });
+      }
+      res.json({ success: true, message: 'Coupon deleted.' });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.patch(
+  '/admin/promotions/banners/:id',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const result = db.updatePromotionalBanner(
+        req.params.id,
+        req.body || {},
+        req.admin?.email || 'Admin'
+      );
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.json({ success: true, banner: result.banner });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// Third-Party Software & Support Ad Engine Governance
+apiRouter.get(
+  '/admin/ad-offers',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (_req: AdminRequest, res: Response) => {
+    try {
+      const offers = db.getAdminThirdPartyAds();
+      res.json({ success: true, count: offers.length, offers });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/admin/ad-offers',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const result = db.saveThirdPartyAdOffer(req.body || {}, req.admin?.email || 'Admin');
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.json({ success: true, offer: result.offer });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.delete(
+  '/admin/ad-offers/:id',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const deleted = db.deleteThirdPartyAdOffer(req.params.id, req.admin?.email || 'Admin');
+      if (!deleted) {
+        return res.status(404).json({ success: false, error: 'Ad offer not found' });
+      }
+      res.json({ success: true, message: 'Third-party ad offer deleted.' });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// Reports & Safe CSV Export
+apiRouter.get(
+  '/admin/reports',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const rawType = typeof req.query.type === 'string' ? req.query.type : 'sales';
+      const validTypes = ['sales', 'inventory', 'vat', 'abandoned_carts'] as const;
+      const type = validTypes.includes(rawType as any) ? (rawType as any) : 'sales';
+      const timeframe = typeof req.query.timeframe === 'string' ? req.query.timeframe : undefined;
+      const report = db.generateAdminReport({ type, timeframe });
+      res.json({ success: true, report });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.get(
+  '/admin/reports/export',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const rawType = typeof req.query.type === 'string' ? req.query.type : 'sales';
+      const validTypes = ['sales', 'inventory', 'vat', 'abandoned_carts'] as const;
+      const type = validTypes.includes(rawType as any) ? (rawType as any) : 'sales';
+      const report = db.generateAdminReport({ type });
+      const filename = `mevotech-${type}-${new Date().toISOString().slice(0, 10)}.csv`;
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.send(report.csvContent);
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// Settings
+apiRouter.get(
+  '/admin/settings',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (_req: AdminRequest, res: Response) => {
+    try {
+      res.json({ success: true, settings: db.getSettings() });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.put(
+  '/admin/settings',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const result = db.updateStoreSettings(req.body || {}, req.admin?.email || 'Admin');
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.json({ success: true, settings: result.settings });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// Staff Management
+apiRouter.get(
+  '/admin/staff',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (_req: AdminRequest, res: Response) => {
+    try {
+      const staff = db.getStaffMembers();
+      res.json({ success: true, count: staff.length, staff });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/admin/staff',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const { name, email, role, department, password } = req.body || {};
+      const result = db.createStaffMember({
+        name,
+        email,
+        role,
+        department,
+        password,
+        actor: req.admin?.email || 'Admin',
+      });
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.status(201).json({ success: true, staff: result.staff });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.patch(
+  '/admin/staff/:id',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const { role, status, department } = req.body || {};
+      const result = db.updateStaffMember({
+        id: req.params.id,
+        role,
+        status,
+        department,
+        actingStaffId: req.admin?.staffId || '',
+        actor: req.admin?.email || 'Admin',
+      });
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.json({ success: true, staff: result.staff });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.delete(
+  '/admin/staff/:id',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const result = db.deleteStaffMember({
+        id: req.params.id,
+        actingStaffId: req.admin?.staffId || '',
+        actor: req.admin?.email || 'Admin',
+      });
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.json({ success: true, message: 'Staff member removed.' });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// Security & Access Posture
+apiRouter.get(
+  '/admin/security',
+  apiRateLimiter,
+  requireAdmin(),
+  (_req: AdminRequest, res: Response) => {
+    try {
+      const posture = db.getAdminSecurityPosture();
+      res.json({ success: true, posture });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/admin/security/revoke-others',
+  apiRateLimiter,
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const revokedCount = revokeOtherAdminSessions(req.admin?.jti);
+      db.recordAuditLog({
+        actor: req.admin?.email || 'Admin',
+        role: req.admin?.role || 'owner',
+        action: 'ADMIN_SESSIONS_REVOKED',
+        targetType: 'SECURITY',
+        targetId: 'all_other_sessions',
+        category: 'security',
+        severity: 'warning',
+        details: `Revoked ${revokedCount} other active administrator session(s).`,
+      });
+      res.json({ success: true, revokedCount });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/admin/security/change-password',
+  apiRateLimiter,
+  requireAdmin(),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const { currentPassword, newPassword } = req.body || {};
+      const result = db.changeStaffPassword({
+        staffId: req.admin?.staffId || 'staff_owner_1',
+        currentPassword: String(currentPassword || ''),
+        newPassword: String(newPassword || ''),
+      });
+      if (!result.success) {
+        return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+      }
+      res.json({ success: true, message: 'Administrator password updated cleanly.' });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// Audit Logs
+apiRouter.get(
+  '/admin/audit-logs',
+  apiRateLimiter,
+  requireAdmin(),
+  (req: AdminRequest, res: Response) => {
+    try {
+      const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+      const severity = typeof req.query.severity === 'string' ? req.query.severity : undefined;
+      const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : undefined;
+
+      let logs = db.getAuditLogs();
+      if (category && category !== 'ALL') {
+        logs = logs.filter((l) => l.category === category);
+      }
+      if (severity && severity !== 'ALL') {
+        logs = logs.filter((l) => l.severity === severity);
+      }
+      if (search) {
+        logs = logs.filter(
+          (l) =>
+            l.actor.toLowerCase().includes(search) ||
+            l.action.toLowerCase().includes(search) ||
+            l.details.toLowerCase().includes(search) ||
+            l.targetId.toLowerCase().includes(search)
+        );
+      }
+
+      res.json({ success: true, count: logs.length, logs: logs.slice(0, 150) });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
 
 // Ensure unknown /api/* paths always return structured JSON (never empty body or HTML)
 apiRouter.use((_req: Request, res: Response) => {

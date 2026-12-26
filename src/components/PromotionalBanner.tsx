@@ -14,6 +14,7 @@ import {
   Flame,
 } from 'lucide-react';
 import { formatZAR } from '../utils/calculations';
+import { usePersonalization } from '../context/PersonalizationContext';
 
 interface PromotionalBannerProps {
   onSelectCategory: (category: string) => void;
@@ -33,6 +34,7 @@ export const PromotionalBanner: React.FC<PromotionalBannerProps> = ({
   const [isDismissed, setIsDismissed] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [timeLeft, setTimeLeft] = useState<string>('2d 23h remaining');
+  const { experience } = usePersonalization();
 
   useEffect(() => {
     let mounted = true;
@@ -96,8 +98,9 @@ export const PromotionalBanner: React.FC<PromotionalBannerProps> = ({
   };
 
   const handleBannerCta = () => {
-    if (currentBanner?.targetCategory) {
-      onSelectCategory(currentBanner.targetCategory);
+    const targetCat = experience?.tailoredBanner?.targetCategory || currentBanner?.targetCategory;
+    if (targetCat) {
+      onSelectCategory(targetCat);
     }
     const el = document.getElementById('catalogue-anchor');
     if (el) {
@@ -105,8 +108,17 @@ export const PromotionalBanner: React.FC<PromotionalBannerProps> = ({
     }
   };
 
+  // Prioritize personalized top products from customer's tendencies & browsing behavior
+  const tailoredTopProduct = experience?.recommendedProductIds?.[0]
+    ? products.find((p) => p.id === experience.recommendedProductIds[0])
+    : undefined;
+  const tailoredSecondaryProduct = experience?.recommendedProductIds?.[1]
+    ? products.find((p) => p.id === experience.recommendedProductIds[1])
+    : undefined;
+
   // Find top live deals from inventory
   const topDealProduct =
+    tailoredTopProduct ||
     products.find((p) => p.promotionalPriceCents && p.category.includes('Laptops')) ||
     products[0] || {
       id: 'prod_studiobook_16',
@@ -117,6 +129,7 @@ export const PromotionalBanner: React.FC<PromotionalBannerProps> = ({
     };
 
   const secondaryDealProduct =
+    tailoredSecondaryProduct ||
     products.find((p) => p.category.includes('Monitors') || p.category.includes('Audio')) ||
     products[1] || {
       id: 'prod_lumina_34_oled',
@@ -125,6 +138,8 @@ export const PromotionalBanner: React.FC<PromotionalBannerProps> = ({
       promotionalPriceCents: 1899900,
       primaryImage: '/src/assets/images/product_monitor_ultrawide_1793053698041.jpg',
     };
+
+  const tailoredCoupon = experience?.tailoredVoucher;
 
   return (
     <section
@@ -191,7 +206,11 @@ export const PromotionalBanner: React.FC<PromotionalBannerProps> = ({
             {/* Sale Ends Countdown */}
             <div className="flex items-center justify-center lg:justify-start gap-1.5 text-xs sm:text-sm font-semibold tracking-wide text-white/95">
               <Clock className="w-4 h-4 text-yellow-300" />
-              <span>Sale Ends: Nov 19, 09:59 (GMT+2)</span>
+              <span>
+                {experience?.tailoredBanner?.kicker
+                  ? experience.tailoredBanner.kicker
+                  : 'Sale Ends: Nov 19, 09:59 (GMT+2)'}
+              </span>
               <span className="text-yellow-300 font-mono font-bold text-xs">· {timeLeft}</span>
             </div>
 
@@ -207,6 +226,11 @@ export const PromotionalBanner: React.FC<PromotionalBannerProps> = ({
                 <ChevronRight className="w-5 h-5 stroke-[3]" />
               </span>
             </div>
+            {experience?.tailoredBanner?.title && (
+              <p className="text-[11px] font-bold text-yellow-100/95 max-w-md mx-auto lg:mx-0">
+                {experience.tailoredBanner.title}
+              </p>
+            )}
           </div>
 
           {/* MIDDLE COLUMN: Three Live Promotional Cards (Coupon Ticket + Top Deals + Pro Gear) */}
@@ -249,21 +273,25 @@ export const PromotionalBanner: React.FC<PromotionalBannerProps> = ({
               <div className="flex-1 pl-3 text-center sm:text-left flex flex-col justify-between">
                 <div>
                   <span className="text-sm sm:text-base font-black text-[#e01438] block leading-tight font-sans">
-                    R500 OFF
+                    {tailoredCoupon
+                      ? tailoredCoupon.type === 'PERCENTAGE'
+                        ? `${tailoredCoupon.value}% OFF`
+                        : `R${Math.round(tailoredCoupon.value / 100)} OFF`
+                      : 'R500 OFF'}
                   </span>
                   <span className="text-[10px] text-neutral-400 font-medium block mt-0.5">
-                    orders R5,000+
+                    {tailoredCoupon ? `orders R${(tailoredCoupon.minOrderCents / 100).toLocaleString()}+` : 'orders R5,000+'}
                   </span>
                 </div>
                 <button
                   type="button"
-                  onClick={(e) => handleCopyCode(e, 'MEVOSPRING')}
+                  onClick={(e) => handleCopyCode(e, tailoredCoupon?.code || 'MEVOSPRING')}
                   className="mt-2 text-[11px] font-black text-[#e01438] hover:text-[#b30e2b] flex items-center gap-0.5 justify-center sm:justify-start cursor-pointer hover:underline"
-                  title="Copy coupon code"
+                  title="Copy tailored coupon code"
                 >
                   <Tag className="w-3 h-3" />
-                  <span>Code:MEVOSPRING</span>
-                  {copiedCode === 'MEVOSPRING' && (
+                  <span>Code:{tailoredCoupon?.code || 'MEVOSPRING'}</span>
+                  {copiedCode === (tailoredCoupon?.code || 'MEVOSPRING') && (
                     <Check className="w-3 h-3 text-emerald-600 shrink-0 ml-0.5" />
                   )}
                 </button>

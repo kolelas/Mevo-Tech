@@ -19,6 +19,7 @@ import {
 import { formatZAR } from '../utils/calculations';
 import { Product } from '../types';
 import { useCart } from '../context/CartContext';
+import { usePersonalization } from '../context/PersonalizationContext';
 
 interface MevoPromoModalProps {
   products: Product[];
@@ -37,6 +38,7 @@ export const MevoPromoModal: React.FC<MevoPromoModalProps> = ({
   onAddToCart,
 }) => {
   const { addItem, itemCount } = useCart();
+  const { experience } = usePersonalization();
   const [isOpen, setIsOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [isCollected, setIsCollected] = useState(false);
@@ -166,8 +168,17 @@ export const MevoPromoModal: React.FC<MevoPromoModalProps> = ({
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  // Top 3 hot hardware deals for the flash deal showcase
-  const hotDeals = products.slice(0, 3);
+  // Prioritize top 3 deals tailored to customer shopping tendencies
+  const recommendedOrder = experience?.recommendedProductIds || [];
+  const hotDeals = (recommendedOrder.length > 0
+    ? [
+        ...recommendedOrder
+          .map((id) => products.find((p) => p.id === id))
+          .filter((p): p is Product => Boolean(p)),
+        ...products.filter((p) => !recommendedOrder.includes(p.id)),
+      ]
+    : products
+  ).slice(0, 3);
 
   return (
     <>
@@ -247,7 +258,9 @@ export const MevoPromoModal: React.FC<MevoPromoModalProps> = ({
                   </h2>
 
                   <p className="text-xs sm:text-sm font-semibold text-orange-100 max-w-sm mx-auto leading-snug">
-                    Exclusive First-Order South African Hardware Voucher Bundle
+                    {experience?.tendencies?.topCategories?.[0]?.category
+                      ? `Tailored Vouchers & ${experience.tendencies.topCategories[0].category} Deals`
+                      : 'Exclusive First-Order South African Hardware Voucher Bundle'}
                   </p>
 
                   {/* Live Urgency Countdown Pill */}

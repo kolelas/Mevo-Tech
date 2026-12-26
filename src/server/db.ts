@@ -2,27 +2,69 @@ import crypto from 'crypto';
 import {
   AbandonedCart,
   AbandonedCartItem,
+  AdminNotification,
+  AdminOverviewData,
+  AdminSecurityPosture,
   AuditLogEntry,
   CartItem,
   CouponDiscount,
   CustomerAccount,
+  CustomerAccountStatus,
   CustomerAuthProvider,
   Order,
   OrderStatus,
   PaymentAttempt,
   Product,
+  ProductPlacementSlot,
   ProductReview,
+  ProductSpecification,
+  ProductVariant,
   PromotionalBanner,
   RecoveredCartResponse,
   ShippingMethod,
+  StaffMember,
+  StaffRole,
   StockMovement,
   StockReservation,
   StoreSettings,
+  SupportTicket,
+  SupportTicketPriority,
+  SupportTicketStatus,
   PriceAlert,
   PriceAlertTargetType,
+  AdminCustomerDossier,
+  CustomerBehaviorEvent,
+  CustomerBehaviorEventType,
+  PurchasedItemSummary,
+  TailoredExperiencePayload,
+  ThirdPartyAdOffer,
 } from '../types';
+import {
+  buildTailoredExperience,
+  computeCustomerTendencyProfile,
+  DEFAULT_SOFTWARE_SUPPORT_ADS,
+  isSafeHttpUrl,
+  validateThirdPartyAdOffer,
+} from '../utils/personalization';
 import { canTransitionOrderStatus } from '../utils/calculations';
-import { hashPassword, verifyPassword, signCustomerToken, sanitizeCustomerProfileUpdates } from './security';
+import {
+  buildSafeCsvReport,
+  buildSalesChartSeries,
+  computeConversionRatePercent,
+  computeSalesByCategory,
+  computeTopAdminProducts,
+  formatTimeframeDateRange,
+} from '../utils/adminMetrics';
+import { computeSalesAnalytics, filterOrdersByTimeframe } from '../utils/salesAnalytics';
+import {
+  getAdminSessionStats,
+  hashPassword,
+  verifyPassword,
+  signAdminToken,
+  signCustomerToken,
+  sanitizeCustomerProfileUpdates,
+  timingSafeCompareSecret,
+} from './security';
 import { calculateTargetPriceCents, shouldTriggerPriceAlert, validatePriceAlertEmail } from '../utils/priceAlerts';
 import {
   DEFAULT_ABANDONMENT_THRESHOLD_MS,
@@ -50,9 +92,16 @@ class Database {
   private abandonedCarts: Map<string, AbandonedCart> = new Map();
 
   private customers: Map<string, { account: CustomerAccount; passwordHash: string; verificationCode?: string; verificationExpires?: string }> = new Map();
+  private staff: Map<string, { account: StaffMember; passwordHash: string | null }> = new Map();
+  private supportTickets: Map<string, SupportTicket> = new Map();
+  private claimedAdminAuth: { email: string; name: string; passwordHash: string } | null = null;
+  private serverStartedAtMs: number = Date.now();
   private reviews: Map<string, ProductReview[]> = new Map();
   private coupons: Map<string, CouponDiscount> = new Map();
   private promotionalBanners: Map<string, PromotionalBanner> = new Map();
+  private thirdPartyAds: Map<string, ThirdPartyAdOffer> = new Map();
+  private customerBehaviors: CustomerBehaviorEvent[] = [];
+  private sessionCustomerLinks: Map<string, string> = new Map();
   private settings: StoreSettings;
   private shippingMethods: ShippingMethod[] = [];
 
@@ -96,6 +145,10 @@ class Database {
     this.seedReviews();
     this.seedCustomerOrders();
     this.seedAbandonedCarts();
+    this.seedStaffMembers();
+    this.seedSupportTickets();
+    this.seedThirdPartyAds();
+    this.seedCustomerBehaviors();
     this.seedSystemActivityLogs();
 
     // Start background reservation expiry & abandoned cart sweep every 30 seconds (unref'd to allow clean exit)
@@ -2237,6 +2290,48 @@ class Database {
     };
 
     this.abandonedCarts.set(sampleCart.id, sampleCart);
+    this.sessionCustomerLinks.set(sampleCart.sessionId, 'cust_blacquebeat');
+
+    // Active live shopping cart for seeded primary customer so Admin can inspect active + abandoned carts
+    const nowIso = new Date().toISOString();
+    const activeCart: AbandonedCart = {
+      id: 'acart_seed_blacque_active',
+      sessionId: 'sess_seed_blacque_desktop_live',
+      customerId: 'cust_blacquebeat',
+      customerEmail: 'blacquebeat@gmail.com',
+      customerName: 'Blacque Beat',
+      customerPhone: '+27 83 456 7890',
+      items: [
+        {
+          productId: 'prod_studiobook_16',
+          sku: 'MEV-NB-16PRO',
+          name: 'Mevo StudioBook Pro 16',
+          brand: 'Mevo Precision',
+          image: '/src/assets/images/product_laptop_pro_1793053698062.jpg',
+          unitPriceCents: 3499900,
+          quantity: 1,
+          lineTotalCents: 3499900,
+          availableStock: 10,
+        },
+      ],
+      itemCount: 1,
+      subtotalCents: 3499900,
+      discountCode: 'MEVOSUPER',
+      discountCents: 524985,
+      estimatedTotalCents: 2974915,
+      currency: 'ZAR',
+      status: 'ACTIVE',
+      recoveryToken: 'rec_mevo_blacque_active_2026',
+      recoveryIncentiveCode: 'MEVOSUPER',
+      reminderCount: 0,
+      reminderHistory: [],
+      lastActivityAt: nowIso,
+      expiresAt,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.abandonedCarts.set(activeCart.id, activeCart);
+    this.sessionCustomerLinks.set(activeCart.sessionId, 'cust_blacquebeat');
   }
 
   private resolveAbandonedCartItems(rawItems: RawCartSyncItem[]): AbandonedCartItem[] {
@@ -2338,9 +2433,11 @@ class Database {
       freeShippingThresholdCents: this.settings.freeShippingThresholdCents,
     });
 
-    // Resolve authoritative customer details if customerId provided
     const customerRecord = params.customerId ? this.customers.get(params.customerId)?.account : undefined;
     const customerId = customerRecord?.id || existingCart?.customerId;
+    if (customerId) {
+      this.sessionCustomerLinks.set(sessionId, customerId);
+    }
     const customerEmail =
       customerRecord?.email ||
       (params.customerEmail && params.customerEmail.includes('@') ? params.customerEmail.trim().toLowerCase() : existingCart?.customerEmail);
@@ -2839,6 +2936,2482 @@ class Database {
 
     this.abandonedCarts.delete(params.cartId);
     return { success: true };
+  }
+
+  // ---- Admin Control Centre: Staff, Auth Bootstrap, Operations & Analytics ----
+
+  private seedStaffMembers() {
+    const now = new Date().toISOString();
+    const initialStaff: StaffMember[] = [
+      {
+        id: 'staff_owner_1',
+        name: 'Mevo Executive Administrator',
+        email: 'admin@mevotech.co.za',
+        role: 'owner',
+        status: 'active',
+        department: 'Executive Operations',
+        hasPassword: false,
+        createdAt: '2026-01-05T08:00:00Z',
+      },
+      {
+        id: 'staff_fulfilment_1',
+        name: 'Kagiso Mokoena',
+        email: 'fulfilment@mevotech.co.za',
+        role: 'fulfilment_manager',
+        status: 'active',
+        department: 'Sandton Depot Dispatch',
+        hasPassword: false,
+        lastLoginAt: now,
+        createdAt: '2026-01-12T08:00:00Z',
+      },
+      {
+        id: 'staff_inventory_1',
+        name: 'Naledi Sithole',
+        email: 'inventory@mevotech.co.za',
+        role: 'inventory_manager',
+        status: 'active',
+        department: 'Warehouse Stock Control',
+        hasPassword: false,
+        createdAt: '2026-01-18T08:00:00Z',
+      },
+      {
+        id: 'staff_support_1',
+        name: 'Lunga Dube',
+        email: 'support-lead@mevotech.co.za',
+        role: 'customer_support',
+        status: 'active',
+        department: 'Customer Care Desk',
+        hasPassword: false,
+        createdAt: '2026-02-02T08:00:00Z',
+      },
+    ];
+
+    for (const member of initialStaff) {
+      this.staff.set(member.id, { account: member, passwordHash: null });
+    }
+  }
+
+  private seedSupportTickets() {
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    const fiveHoursAgo = new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString();
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+    const tickets: SupportTicket[] = [
+      {
+        id: 'tkt_101',
+        reference: 'TKT-2026-101',
+        customerName: 'Blacque Beat',
+        customerEmail: 'blacquebeat@gmail.com',
+        orderReference: 'MEV-2026-91044',
+        subject: 'Confirming RAM Courier delivery window in Sandhurst',
+        category: 'order_delivery',
+        priority: 'high',
+        status: 'open',
+        assignedToId: 'staff_fulfilment_1',
+        assignedToName: 'Kagiso Mokoena',
+        replies: [
+          {
+            id: 'rep_101_1',
+            authorName: 'Blacque Beat',
+            authorRole: 'customer',
+            message: 'Hi team, my waybill RAM-EXP-91044 shows in transit. Could you confirm if driver arrives before 16:00 today?',
+            createdAt: twoHoursAgo,
+          },
+        ],
+        createdAt: twoHoursAgo,
+        updatedAt: twoHoursAgo,
+      },
+      {
+        id: 'tkt_102',
+        reference: 'TKT-2026-102',
+        customerName: 'Thabo Mthembu',
+        customerEmail: 'thabo.m@studio.co.za',
+        subject: 'VAT tax invoice request for 3x StudioBook Pro 16 units',
+        category: 'payment_billing',
+        priority: 'medium',
+        status: 'in_progress',
+        assignedToId: 'staff_support_1',
+        assignedToName: 'Lunga Dube',
+        replies: [
+          {
+            id: 'rep_102_1',
+            authorName: 'Thabo Mthembu',
+            authorRole: 'customer',
+            message: 'Please send a formal SARS-compliant 15% VAT tax invoice made out to Studio Mthembu (Pty) Ltd.',
+            createdAt: fiveHoursAgo,
+          },
+        ],
+        createdAt: fiveHoursAgo,
+        updatedAt: fiveHoursAgo,
+      },
+      {
+        id: 'tkt_103',
+        reference: 'TKT-2026-103',
+        customerName: 'Valued SA Shopper',
+        customerEmail: 'shopper@mevotech.co.za',
+        subject: 'Question on Aeon Elite ANC multipoint Bluetooth pairing',
+        category: 'technical_pre_sales',
+        priority: 'low',
+        status: 'resolved',
+        assignedToId: 'staff_support_1',
+        assignedToName: 'Lunga Dube',
+        replies: [
+          {
+            id: 'rep_103_1',
+            authorName: 'Valued SA Shopper',
+            authorRole: 'customer',
+            message: 'Can the Aeon Elite connect to both my MacBook and Android phone simultaneously?',
+            createdAt: yesterday,
+          },
+          {
+            id: 'rep_103_2',
+            authorName: 'Lunga Dube',
+            authorRole: 'customer_support',
+            message: 'Yes! Aeon Elite supports Bluetooth 5.3 Multipoint across 2 active audio sources with seamless call switching.',
+            createdAt: yesterday,
+          },
+        ],
+        createdAt: yesterday,
+        updatedAt: yesterday,
+      },
+    ];
+
+    for (const t of tickets) {
+      this.supportTickets.set(t.id, t);
+    }
+  }
+
+  private getConfiguredEnvAdminPasscode(): string | undefined {
+    const raw = process.env.ADMIN_PASSCODE?.trim();
+    return raw && raw.length > 0 ? raw : undefined;
+  }
+
+  isAdminSetupRequired(): boolean {
+    if (this.getConfiguredEnvAdminPasscode()) return false;
+    if (this.claimedAdminAuth) return false;
+    for (const s of this.staff.values()) {
+      if (s.passwordHash) return false;
+    }
+    return true;
+  }
+
+  getAdminAuthStatusMeta(): {
+    setupRequired: boolean;
+    configuredViaEnv: boolean;
+  } {
+    const envSet = Boolean(this.getConfiguredEnvAdminPasscode());
+    return {
+      setupRequired: this.isAdminSetupRequired(),
+      configuredViaEnv: envSet,
+    };
+  }
+
+  claimInitialAdminAccess(params: {
+    email: string;
+    name?: string;
+    password: string;
+  }): {
+    success: boolean;
+    statusCode?: number;
+    token?: string;
+    admin?: StaffMember;
+    error?: string;
+  } {
+    if (!this.isAdminSetupRequired()) {
+      return {
+        success: false,
+        statusCode: 409,
+        error: 'Admin access has already been configured. Please sign in with your credentials.',
+      };
+    }
+
+    const cleanEmail = (params.email || '').trim().toLowerCase();
+    const cleanPassword = (params.password || '').trim();
+    const cleanName = (params.name || 'Mevo Executive Administrator').trim();
+
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return { success: false, statusCode: 400, error: 'A valid administrator email address is required.' };
+    }
+    if (cleanPassword.length < 8) {
+      return { success: false, statusCode: 400, error: 'Administrator password must be at least 8 characters long.' };
+    }
+
+    const passwordHash = hashPassword(cleanPassword);
+    this.claimedAdminAuth = {
+      email: cleanEmail,
+      name: cleanName,
+      passwordHash,
+    };
+
+    let targetRecord = Array.from(this.staff.values()).find(
+      (s) => s.account.email.toLowerCase() === cleanEmail
+    );
+
+    if (!targetRecord) {
+      const ownerRecord = this.staff.get('staff_owner_1');
+      if (ownerRecord) {
+        ownerRecord.account.email = cleanEmail;
+        ownerRecord.account.name = cleanName;
+        ownerRecord.account.hasPassword = true;
+        ownerRecord.account.lastLoginAt = new Date().toISOString();
+        ownerRecord.passwordHash = passwordHash;
+        targetRecord = ownerRecord;
+      } else {
+        const newStaff: StaffMember = {
+          id: `staff_owner_${Date.now()}`,
+          name: cleanName,
+          email: cleanEmail,
+          role: 'owner',
+          status: 'active',
+          department: 'Executive Operations',
+          hasPassword: true,
+          lastLoginAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+        };
+        targetRecord = { account: newStaff, passwordHash };
+        this.staff.set(newStaff.id, targetRecord);
+      }
+    } else {
+      targetRecord.account.name = cleanName;
+      targetRecord.account.role = 'owner';
+      targetRecord.account.status = 'active';
+      targetRecord.account.hasPassword = true;
+      targetRecord.account.lastLoginAt = new Date().toISOString();
+      targetRecord.passwordHash = passwordHash;
+    }
+
+    const token = signAdminToken({
+      staffId: targetRecord.account.id,
+      email: targetRecord.account.email,
+      name: targetRecord.account.name,
+      role: targetRecord.account.role,
+    });
+
+    this.recordAuditLog({
+      actor: cleanEmail,
+      role: 'owner',
+      action: 'ADMIN_BOOTSTRAP_CLAIMED',
+      targetType: 'AUTH',
+      targetId: targetRecord.account.id,
+      category: 'security',
+      severity: 'info',
+      details: `First-run administrator credential claimed and locked for ${cleanEmail}.`,
+    });
+
+    return {
+      success: true,
+      token,
+      admin: { ...targetRecord.account },
+    };
+  }
+
+  authenticateAdmin(params: {
+    email?: string;
+    password: string;
+  }): {
+    success: boolean;
+    statusCode?: number;
+    token?: string;
+    admin?: StaffMember;
+    error?: string;
+  } {
+    const cleanPassword = (params.password || '').trim();
+    const cleanEmail = (params.email || '').trim().toLowerCase();
+
+    if (!cleanPassword) {
+      return { success: false, statusCode: 400, error: 'Password or passcode is required.' };
+    }
+
+    // 1. Env configured master passcode always overrides fallback claimed hash
+    const envPasscode = this.getConfiguredEnvAdminPasscode();
+    if (envPasscode && timingSafeCompareSecret(cleanPassword, envPasscode)) {
+      const ownerRecord =
+        (cleanEmail
+          ? Array.from(this.staff.values()).find((s) => s.account.email.toLowerCase() === cleanEmail)
+          : undefined) ||
+        this.staff.get('staff_owner_1') ||
+        Array.from(this.staff.values())[0];
+
+      if (ownerRecord && ownerRecord.account.status === 'suspended') {
+        return {
+          success: false,
+          statusCode: 403,
+          error: 'This staff account has been suspended.',
+        };
+      }
+
+      const adminAccount: StaffMember = ownerRecord
+        ? {
+            ...ownerRecord.account,
+            lastLoginAt: new Date().toISOString(),
+          }
+        : {
+            id: 'staff_env_owner',
+            name: 'Mevo Executive Administrator',
+            email: cleanEmail || 'admin@mevotech.co.za',
+            role: 'owner',
+            status: 'active',
+            department: 'Executive Operations',
+            hasPassword: true,
+            lastLoginAt: new Date().toISOString(),
+            createdAt: new Date().toISOString(),
+          };
+
+      if (ownerRecord) {
+        ownerRecord.account.lastLoginAt = adminAccount.lastLoginAt;
+      }
+
+      const token = signAdminToken({
+        staffId: adminAccount.id,
+        email: adminAccount.email,
+        name: adminAccount.name,
+        role: adminAccount.role,
+      });
+
+      this.recordAuditLog({
+        actor: adminAccount.email,
+        role: adminAccount.role,
+        action: 'ADMIN_LOGIN_SUCCESS',
+        targetType: 'AUTH',
+        targetId: adminAccount.id,
+        category: 'auth',
+        severity: 'info',
+        details: `Admin Control Centre session issued via configured environment passcode for ${adminAccount.email}.`,
+      });
+
+      return { success: true, token, admin: adminAccount };
+    }
+
+    // 2. Staff credential / claimed owner authentication
+    for (const record of this.staff.values()) {
+      const emailMatches = !cleanEmail || record.account.email.toLowerCase() === cleanEmail;
+      if (!emailMatches) continue;
+
+      if (record.account.status === 'suspended') {
+        this.recordAuditLog({
+          actor: record.account.email,
+          role: record.account.role,
+          action: 'ADMIN_LOGIN_BLOCKED',
+          targetType: 'AUTH',
+          targetId: record.account.id,
+          category: 'auth',
+          severity: 'critical',
+          details: `Suspended staff account ${record.account.email} attempted Admin Control Centre login.`,
+        });
+        return {
+          success: false,
+          statusCode: 403,
+          error: 'This staff account is suspended. Contact an Owner administrator.',
+        };
+      }
+
+      if (record.passwordHash && verifyPassword(cleanPassword, record.passwordHash)) {
+        record.account.lastLoginAt = new Date().toISOString();
+        const token = signAdminToken({
+          staffId: record.account.id,
+          email: record.account.email,
+          name: record.account.name,
+          role: record.account.role,
+        });
+
+        this.recordAuditLog({
+          actor: record.account.email,
+          role: record.account.role,
+          action: 'ADMIN_LOGIN_SUCCESS',
+          targetType: 'AUTH',
+          targetId: record.account.id,
+          category: 'auth',
+          severity: 'info',
+          details: `${record.account.name} (${record.account.role}) signed in to Admin Control Centre.`,
+        });
+
+        return { success: true, token, admin: { ...record.account } };
+      }
+    }
+
+    if (
+      this.claimedAdminAuth &&
+      (!cleanEmail || this.claimedAdminAuth.email === cleanEmail) &&
+      verifyPassword(cleanPassword, this.claimedAdminAuth.passwordHash)
+    ) {
+      const adminAccount: StaffMember = {
+        id: 'staff_owner_claimed',
+        name: this.claimedAdminAuth.name,
+        email: this.claimedAdminAuth.email,
+        role: 'owner',
+        status: 'active',
+        department: 'Executive Operations',
+        hasPassword: true,
+        lastLoginAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+      };
+      const token = signAdminToken({
+        staffId: adminAccount.id,
+        email: adminAccount.email,
+        name: adminAccount.name,
+        role: 'owner',
+      });
+      return { success: true, token, admin: adminAccount };
+    }
+
+    this.recordAuditLog({
+      actor: cleanEmail || 'unknown_admin_client',
+      role: 'guest',
+      action: 'ADMIN_LOGIN_FAILED',
+      targetType: 'AUTH',
+      targetId: cleanEmail || 'admin_login',
+      category: 'auth',
+      severity: 'warning',
+      details: `Failed Admin Control Centre login attempt${cleanEmail ? ` for ${cleanEmail}` : ''}.`,
+    });
+
+    return {
+      success: false,
+      statusCode: 401,
+      error: 'Invalid administrator credentials.',
+    };
+  }
+
+  changeStaffPassword(params: {
+    staffId: string;
+    currentPassword: string;
+    newPassword: string;
+  }): { success: boolean; statusCode?: number; error?: string } {
+    const cleanNew = (params.newPassword || '').trim();
+    if (cleanNew.length < 8) {
+      return { success: false, statusCode: 400, error: 'New password must be at least 8 characters long.' };
+    }
+
+    const record = this.staff.get(params.staffId);
+    if (!record) {
+      return { success: false, statusCode: 404, error: 'Staff account not found.' };
+    }
+
+    const envPasscode = this.getConfiguredEnvAdminPasscode();
+    const envMatches = Boolean(envPasscode && timingSafeCompareSecret(params.currentPassword.trim(), envPasscode));
+    const hashMatches = Boolean(record.passwordHash && verifyPassword(params.currentPassword.trim(), record.passwordHash));
+
+    if (!envMatches && !hashMatches) {
+      return { success: false, statusCode: 401, error: 'Current password is incorrect.' };
+    }
+
+    const nextHash = hashPassword(cleanNew);
+    record.passwordHash = nextHash;
+    record.account.hasPassword = true;
+
+    if (record.account.role === 'owner' && this.claimedAdminAuth) {
+      this.claimedAdminAuth.passwordHash = nextHash;
+    }
+
+    this.recordAuditLog({
+      actor: record.account.email,
+      role: record.account.role,
+      action: 'ADMIN_PASSWORD_CHANGED',
+      targetType: 'SECURITY',
+      targetId: record.account.id,
+      category: 'security',
+      severity: 'info',
+      details: `Administrator ${record.account.email} updated their password.`,
+    });
+
+    return { success: true };
+  }
+
+  // ---- Admin Dashboard Overview & Notifications ----
+
+  getAdminNotifications(): AdminNotification[] {
+    const notifications: AdminNotification[] = [];
+
+    // 1. Low stock inventory alerts
+    for (const product of this.products.values()) {
+      const avail = Math.max(0, product.onHandQuantity - product.reservedQuantity);
+      if (avail <= product.lowStockThreshold) {
+        notifications.push({
+          id: `notif_stock_${product.id}`,
+          title: `Low Stock: ${product.name}`,
+          description: `${avail} unit(s) available (threshold ${product.lowStockThreshold}). Restock recommended.`,
+          severity: avail === 0 ? 'critical' : 'warning',
+          targetSection: 'Inventory',
+          createdAt: product.updatedAt,
+        });
+      }
+    }
+
+    // 2. Open/urgent support tickets
+    for (const ticket of this.supportTickets.values()) {
+      if (ticket.status === 'open' || ticket.status === 'in_progress') {
+        notifications.push({
+          id: `notif_tkt_${ticket.id}`,
+          title: `Ticket ${ticket.reference}: ${ticket.subject}`,
+          description: `${ticket.customerName} · Priority: ${ticket.priority.toUpperCase()}`,
+          severity: ticket.priority === 'urgent' || ticket.priority === 'high' ? 'warning' : 'info',
+          targetSection: 'Support Tickets',
+          createdAt: ticket.updatedAt,
+        });
+      }
+    }
+
+    // 3. Recent critical/warning payment or security audit logs
+    for (const log of this.auditLogs.slice(0, 25)) {
+      if (log.severity === 'critical' || (log.category === 'payment_failure' && log.severity === 'warning')) {
+        notifications.push({
+          id: `notif_log_${log.id}`,
+          title: log.action.replace(/_/g, ' '),
+          description: log.details,
+          severity: log.severity || 'warning',
+          targetSection: log.category === 'payment_failure' ? 'Payments' : 'Audit Logs',
+          createdAt: log.timestamp,
+        });
+      }
+    }
+
+    // 4. High-value abandoned carts ready for recovery
+    for (const cart of this.abandonedCarts.values()) {
+      if (cart.status === 'ABANDONED' && cart.items.length > 0) {
+        notifications.push({
+          id: `notif_cart_${cart.id}`,
+          title: `Recoverable Cart (R ${(cart.subtotalCents / 100).toFixed(2)})`,
+          description: `${cart.customerEmail || cart.sessionId} left ${cart.itemCount} item(s).`,
+          severity: 'info',
+          targetSection: 'Customers',
+          createdAt: cart.abandonedAt || cart.updatedAt,
+        });
+      }
+    }
+
+    return notifications
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 12);
+  }
+
+  getAdminOverview(timeframe: string = 'Last 30 Days'): AdminOverviewData {
+    const timeframeMap: Record<string, string> = {
+      'Last 7 Days': '7 days',
+      'Last 30 Days': '30 days',
+      'Last 90 Days': '12 Months',
+      'Last 12 Months': '12 Months',
+    };
+    const analyticsWindow = timeframeMap[timeframe] || '30 days';
+    const allOrders = Array.from(this.orders.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    const allProducts = Array.from(this.products.values());
+    const allCustomers = Array.from(this.customers.values()).map((c) => c.account);
+    const analytics = computeSalesAnalytics(allOrders, allProducts, analyticsWindow);
+    const windowedOrders =
+      timeframe === 'Last 90 Days'
+        ? allOrders.filter((o) => Date.now() - new Date(o.createdAt).getTime() <= 90 * 24 * 60 * 60 * 1000)
+        : filterOrdersByTimeframe(allOrders, analyticsWindow);
+
+    const chartSeries = buildSalesChartSeries(allOrders, timeframe);
+    const topProducts = computeTopAdminProducts(windowedOrders, allProducts, 5);
+    const salesByCategory = computeSalesByCategory(windowedOrders, allProducts, 5);
+    const dateRangeLabel = formatTimeframeDateRange(timeframe);
+    const abandonedCount = Array.from(this.abandonedCarts.values()).filter(
+      (c) => c.status === 'ABANDONED' && c.items.length > 0
+    ).length;
+    const totalTrackedCarts = this.abandonedCarts.size;
+    const conversionRatePercent = computeConversionRatePercent(windowedOrders, totalTrackedCarts);
+
+    const pendingOrdersCount = allOrders.filter(
+      (o) => o.status === 'PENDING_PAYMENT' || o.status === 'PAID' || o.status === 'PROCESSING' || o.status === 'FULFILMENT_ON_HOLD'
+    ).length;
+    const openTicketsCount = Array.from(this.supportTickets.values()).filter(
+      (t) => t.status === 'open' || t.status === 'in_progress'
+    ).length;
+    const lowStockCount = allProducts.filter(
+      (p) => Math.max(0, p.onHandQuantity - p.reservedQuantity) <= p.lowStockThreshold
+    ).length;
+    const activeReservationsCount = Array.from(this.reservations.values()).filter((r) => r.status === 'ACTIVE').length;
+    const activeCustomersCount = allCustomers.filter((c) => c.status === 'active').length;
+
+    const uniqueVisitorSessions = new Set<string>();
+    for (const ev of this.customerBehaviors) {
+      if (ev.sessionId) uniqueVisitorSessions.add(`sess:${ev.sessionId}`);
+      else if (ev.customerId) uniqueVisitorSessions.add(`cust:${ev.customerId}`);
+    }
+    for (const cart of this.abandonedCarts.values()) {
+      if (cart.sessionId) uniqueVisitorSessions.add(`sess:${cart.sessionId}`);
+    }
+    for (const c of allCustomers) {
+      if (c.lastLoginAt) uniqueVisitorSessions.add(`cust:${c.id}`);
+    }
+    const siteVisitorsCount = Math.max(uniqueVisitorSessions.size, activeCustomersCount);
+
+    const recentCustomers = [...allCustomers]
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 5)
+      .map((cust) => {
+        const orderCount = allOrders.filter(
+          (o) =>
+            o.customerId === cust.id ||
+            o.customerEmail.toLowerCase() === cust.email.toLowerCase()
+        ).length;
+        return {
+          id: cust.id,
+          name: cust.name,
+          email: cust.email,
+          avatar: cust.avatar,
+          joinedAt: cust.createdAt,
+          orderCount,
+          status: cust.status,
+        };
+      });
+
+    const customerNameById = new Map(allCustomers.map((c) => [c.id, c.name]));
+    const productNameById = new Map(allProducts.map((p) => [p.id, p.name]));
+
+    const auditActivities = this.auditLogs.slice(0, 12).map((log) => {
+      const kind: 'order' | 'stock' | 'customer' | 'product' | 'security' =
+        log.category === 'inventory'
+          ? 'stock'
+          : log.category === 'security' || log.category === 'auth'
+          ? 'security'
+          : log.targetType === 'ORDER'
+          ? 'order'
+          : log.targetType === 'PRODUCT'
+          ? 'product'
+          : 'customer';
+      const targetSection =
+        kind === 'stock'
+          ? 'Inventory'
+          : kind === 'order'
+          ? 'Orders'
+          : kind === 'product'
+          ? 'Products'
+          : kind === 'security'
+          ? 'Security & Access'
+          : 'Audit Logs';
+      return {
+        id: `aud_${log.id}`,
+        timestamp: log.timestamp,
+        user: log.actor || 'System',
+        action: log.action
+          .toLowerCase()
+          .replace(/_/g, ' ')
+          .replace(/\b\w/g, (m) => m.toUpperCase()),
+        details: log.details,
+        kind,
+        targetSection,
+        targetId: log.targetId,
+      };
+    });
+
+    const behaviorActivities = this.customerBehaviors
+      .slice(-12)
+      .reverse()
+      .map((ev) => {
+        const userLabel =
+          (ev.customerId && customerNameById.get(ev.customerId)) ||
+          ev.customerEmail ||
+          'Storefront Visitor';
+        const prodTitle =
+          ev.productName ||
+          (ev.productId ? productNameById.get(ev.productId) : undefined) ||
+          ev.category ||
+          'Catalog';
+        const actionMap: Record<string, string> = {
+          product_view: 'Viewed product',
+          category_view: 'Browsed category',
+          search: 'Searched catalog',
+          cart_add: 'Added to cart',
+          wishlist_toggle: 'Updated wishlist',
+          coupon_apply: 'Applied promo code',
+          ad_impression: 'Viewed partner offer',
+          ad_click: 'Clicked partner offer',
+        };
+        const details =
+          ev.type === 'search'
+            ? `Query: "${ev.searchQuery || ''}"`
+            : ev.type === 'coupon_apply'
+            ? `Code: ${ev.couponCode || 'PROMO'}`
+            : prodTitle;
+        return {
+          id: `beh_${ev.id}`,
+          timestamp: ev.timestamp,
+          user: userLabel,
+          action: actionMap[ev.type] || 'Storefront event',
+          details,
+          kind: 'browse' as const,
+          targetSection: ev.customerId ? 'Customers' : 'Products',
+          targetId: ev.customerId || ev.productId,
+        };
+      });
+
+    const siteActivity = [...auditActivities, ...behaviorActivities]
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, 6);
+
+    const paymentsActive =
+      this.settings.payFastEnabled ||
+      this.settings.payFlexEnabled ||
+      this.settings.ozowEnabled ||
+      this.settings.paystackEnabled ||
+      this.settings.cryptoEnabled;
+
+    const healthPenalty = (!paymentsActive ? 15 : 0) + (lowStockCount > 2 ? 2.5 : lowStockCount * 0.5);
+    const scorePercent = Number(Math.max(50, 100 - healthPenalty).toFixed(1));
+
+    return {
+      timeframe,
+      dateRangeLabel,
+      kpis: {
+        totalSalesCents: analytics.totalSalesCents,
+        totalOrders: windowedOrders.length,
+        pendingOrdersCount,
+        totalCustomers: allCustomers.length,
+        activeCustomersCount,
+        siteVisitorsCount,
+        conversionRatePercent,
+        abandonedCartsCount: abandonedCount,
+        openTicketsCount,
+        lowStockCount,
+        salesDeltaLabel: `${analytics.totalOrdersCount} paid order(s)`,
+        ordersDeltaLabel: `${pendingOrdersCount} awaiting fulfilment`,
+        customersDeltaLabel: `${activeCustomersCount} active accounts`,
+        visitorsDeltaLabel: `${this.customerBehaviors.length} tracked signal(s)`,
+        conversionDeltaLabel: `${conversionRatePercent}% checkout conv.`,
+      },
+      chartSeries,
+      salesByCategory,
+      recentOrders: allOrders.slice(0, 10),
+      topProducts,
+      recentCustomers,
+      siteActivity,
+      systemHealth: {
+        scorePercent,
+        statusLabel: this.settings.maintenanceMode
+          ? 'Maintenance Mode'
+          : scorePercent >= 95
+            ? 'Healthy'
+            : 'Attention Needed',
+        databaseOnline: true,
+        paymentsActive,
+        apiResponsive: true,
+        uptimeSeconds: Math.max(1, Math.floor((Date.now() - this.serverStartedAtMs) / 1000)),
+        activeReservationsCount,
+        lowStockSkuCount: lowStockCount,
+        checkedAt: new Date().toISOString(),
+      },
+      notifications: this.getAdminNotifications(),
+    };
+  }
+
+  // ---- Admin Orders ----
+
+  getAdminOrders(filters?: { status?: string; search?: string }): Order[] {
+    let list = Array.from(this.orders.values());
+    if (filters?.status && filters.status !== 'ALL') {
+      list = list.filter((o) => o.status === filters.status);
+    }
+    if (filters?.search && filters.search.trim() !== '') {
+      const q = filters.search.trim().toLowerCase();
+      list = list.filter(
+        (o) =>
+          o.reference.toLowerCase().includes(q) ||
+          o.customerName.toLowerCase().includes(q) ||
+          o.customerEmail.toLowerCase().includes(q) ||
+          (o.trackingNumber || '').toLowerCase().includes(q)
+      );
+    }
+    return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  updateAdminOrder(params: {
+    reference: string;
+    nextStatus?: OrderStatus;
+    note?: string;
+    courierName?: string;
+    trackingNumber?: string;
+    trackingUrl?: string;
+    updatedBy: string;
+  }): { success: boolean; statusCode?: number; order?: Order; error?: string } {
+    const order = this.orders.get(params.reference);
+    if (!order) {
+      return { success: false, statusCode: 404, error: `Order ${params.reference} not found` };
+    }
+
+    const now = new Date().toISOString();
+    if (params.courierName !== undefined) order.courierName = params.courierName.trim() || undefined;
+    if (params.trackingNumber !== undefined) order.trackingNumber = params.trackingNumber.trim() || undefined;
+    if (params.trackingUrl !== undefined) {
+      const cleanUrl = params.trackingUrl.trim();
+      if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
+        return { success: false, statusCode: 400, error: 'Tracking URL must start with http:// or https://' };
+      }
+      order.trackingUrl = cleanUrl || undefined;
+    }
+
+    if (params.nextStatus && params.nextStatus !== order.status) {
+      const transition = this.updateOrderStatus(
+        order.reference,
+        params.nextStatus,
+        params.note?.trim() || `Order transitioned to ${params.nextStatus} via Admin Control Centre`,
+        params.updatedBy
+      );
+      if (!transition.success) {
+        return { success: false, statusCode: 400, error: transition.error };
+      }
+      if (params.nextStatus === 'SHIPPED' && !order.dispatchedAt) {
+        order.dispatchedAt = now;
+      }
+      if (params.nextStatus === 'DELIVERED' && !order.deliveredAt) {
+        order.deliveredAt = now;
+      }
+    } else {
+      order.updatedAt = now;
+      order.statusHistory.push({
+        status: order.status,
+        note: params.note?.trim() || `Updated dispatch details (${order.courierName || 'Courier'} · ${order.trackingNumber || 'No tracking'})`,
+        updatedBy: params.updatedBy,
+        timestamp: now,
+      });
+      this.recordAuditLog({
+        actor: params.updatedBy,
+        role: 'fulfilment_manager',
+        action: 'ORDER_DISPATCH_UPDATED',
+        targetType: 'ORDER',
+        targetId: order.reference,
+        category: 'account_management',
+        severity: 'info',
+        details: `Dispatch tracking updated for ${order.reference}: ${order.courierName || 'N/A'} (${order.trackingNumber || 'N/A'}).`,
+      });
+    }
+
+    this.orders.set(order.reference, order);
+    return { success: true, order };
+  }
+
+  // ---- Admin Products & Inventory ----
+
+  createAdminProduct(
+    params: {
+      name: string;
+      sku: string;
+      brand: string;
+      category: string;
+      subCategory?: string;
+      tagline: string;
+      description: string;
+      priceCents: number;
+      promotionalPriceCents?: number;
+      costPriceCents?: number;
+      onHandQuantity: number;
+      lowStockThreshold?: number;
+      primaryImage?: string;
+      warrantyPeriodMonths?: number;
+      placementSlot?: ProductPlacementSlot;
+      isFeatured?: boolean;
+      isNewArrival?: boolean;
+    },
+    actor: string
+  ): { success: boolean; statusCode?: number; product?: Product; error?: string } {
+    const cleanName = (params.name || '').trim();
+    const cleanSku = (params.sku || '').trim().toUpperCase();
+    const cleanBrand = (params.brand || '').trim();
+    const cleanCategory = (params.category || '').trim();
+
+    if (!cleanName || !cleanSku || !cleanBrand || !cleanCategory) {
+      return { success: false, statusCode: 400, error: 'Name, SKU, brand, and category are required.' };
+    }
+    if (!Number.isFinite(params.priceCents) || params.priceCents <= 0) {
+      return { success: false, statusCode: 400, error: 'Price must be greater than zero cents.' };
+    }
+    for (const existing of this.products.values()) {
+      if (existing.sku.toUpperCase() === cleanSku) {
+        return { success: false, statusCode: 409, error: `SKU ${cleanSku} already exists in the catalog.` };
+      }
+    }
+
+    const id = `prod_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const slugBase = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    const slug = `${slugBase}-${crypto.randomBytes(2).toString('hex')}`;
+    const now = new Date().toISOString();
+    const onHand = Math.max(0, Math.round(params.onHandQuantity || 0));
+    const safeImg =
+      params.primaryImage && /^(\/|https?:\/\/)/.test(params.primaryImage.trim())
+        ? params.primaryImage.trim()
+        : '/src/assets/images/product_laptop_pro_1793053698062.jpg';
+
+    const product: Product = {
+      id,
+      slug,
+      name: cleanName,
+      sku: cleanSku,
+      brand: cleanBrand,
+      category: cleanCategory,
+      subCategory: params.subCategory?.trim() || 'Hardware',
+      tagline: (params.tagline || `${cleanBrand} performance hardware`).trim(),
+      description: (params.description || `${cleanName} distributed locally by Mevo Tech Sandton Depot.`).trim(),
+      priceCents: Math.round(params.priceCents),
+      promotionalPriceCents:
+        params.promotionalPriceCents && params.promotionalPriceCents > 0
+          ? Math.round(params.promotionalPriceCents)
+          : undefined,
+      costPriceCents: Math.round(params.costPriceCents && params.costPriceCents > 0 ? params.costPriceCents : params.priceCents * 0.72),
+      primaryImage: safeImg,
+      images: [safeImg],
+      specifications: [
+        { group: 'General', name: 'SKU', value: cleanSku },
+        { group: 'General', name: 'Brand', value: cleanBrand },
+      ],
+      variants: [],
+      onHandQuantity: onHand,
+      reservedQuantity: 0,
+      lowStockThreshold: Math.max(1, Math.round(params.lowStockThreshold || 3)),
+      isActive: true,
+      isFeatured: Boolean(params.isFeatured),
+      isNewArrival: params.isNewArrival ?? true,
+      placementSlot: params.placementSlot || 'standard',
+      warrantyPeriodMonths: Math.max(6, Math.round(params.warrantyPeriodMonths || 24)),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.products.set(product.id, product);
+    this.stockMovements.unshift({
+      id: `mov_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      productId: product.id,
+      sku: product.sku,
+      type: 'RECEIPT',
+      quantityChange: onHand,
+      previousOnHand: 0,
+      newOnHand: onHand,
+      reason: 'New product created and received into Sandton inventory',
+      performedBy: actor,
+      timestamp: now,
+    });
+
+    this.recordAuditLog({
+      actor,
+      role: 'inventory_manager',
+      action: 'PRODUCT_CREATED',
+      targetType: 'PRODUCT',
+      targetId: product.id,
+      category: 'account_management',
+      severity: 'info',
+      details: `Created product "${product.name}" (${product.sku}) at R ${(product.priceCents / 100).toFixed(2)} with ${onHand} units.`,
+    });
+
+    return { success: true, product };
+  }
+
+  updateAdminProduct(
+    productId: string,
+    updates: Partial<{
+      name: string;
+      sku: string;
+      brand: string;
+      subCategory: string;
+      tagline: string;
+      description: string;
+      category: string;
+      priceCents: number;
+      promotionalPriceCents: number | null;
+      costPriceCents: number;
+      lowStockThreshold: number;
+      warrantyPeriodMonths: number;
+      primaryImage: string;
+      images: string[];
+      specifications: ProductSpecification[];
+      variants: ProductVariant[];
+      isActive: boolean;
+      isFeatured: boolean;
+      isNewArrival: boolean;
+      placementSlot: ProductPlacementSlot;
+      isPinnedToTop: boolean;
+    }>,
+    actor: string
+  ): { success: boolean; statusCode?: number; product?: Product; error?: string } {
+    const product = this.products.get(productId);
+    if (!product) {
+      return { success: false, statusCode: 404, error: 'Product not found' };
+    }
+
+    if (updates.sku !== undefined) {
+      const cleanSku = updates.sku.trim().toUpperCase();
+      if (!cleanSku) {
+        return { success: false, statusCode: 400, error: 'SKU cannot be empty.' };
+      }
+      for (const existing of this.products.values()) {
+        if (existing.id !== productId && existing.sku.toUpperCase() === cleanSku) {
+          return { success: false, statusCode: 409, error: `SKU ${cleanSku} already belongs to another product.` };
+        }
+      }
+      product.sku = cleanSku;
+    }
+
+    if (updates.name !== undefined && updates.name.trim()) product.name = updates.name.trim();
+    if (updates.brand !== undefined && updates.brand.trim()) product.brand = updates.brand.trim();
+    if (updates.subCategory !== undefined) product.subCategory = updates.subCategory.trim() || undefined;
+    if (updates.tagline !== undefined) product.tagline = updates.tagline.trim();
+    if (updates.description !== undefined) product.description = updates.description.trim();
+    if (updates.category !== undefined && updates.category.trim()) product.category = updates.category.trim();
+    if (updates.priceCents !== undefined) {
+      if (!Number.isFinite(updates.priceCents) || updates.priceCents <= 0) {
+        return { success: false, statusCode: 400, error: 'Price must be positive.' };
+      }
+      product.priceCents = Math.round(updates.priceCents);
+    }
+    if (updates.promotionalPriceCents !== undefined) {
+      product.promotionalPriceCents =
+        updates.promotionalPriceCents && updates.promotionalPriceCents > 0
+          ? Math.round(updates.promotionalPriceCents)
+          : undefined;
+    }
+    if (updates.costPriceCents !== undefined && Number.isFinite(updates.costPriceCents) && updates.costPriceCents > 0) {
+      product.costPriceCents = Math.round(updates.costPriceCents);
+    }
+    if (updates.lowStockThreshold !== undefined) {
+      product.lowStockThreshold = Math.max(0, Math.round(updates.lowStockThreshold));
+    }
+    if (updates.warrantyPeriodMonths !== undefined && Number.isFinite(updates.warrantyPeriodMonths)) {
+      product.warrantyPeriodMonths = Math.max(0, Math.min(120, Math.round(updates.warrantyPeriodMonths)));
+    }
+    if (updates.primaryImage !== undefined) {
+      const candidate = updates.primaryImage.trim();
+      if (candidate && /^(\/|https?:\/\/)/.test(candidate)) {
+        product.primaryImage = candidate;
+      }
+    }
+    if (Array.isArray(updates.images)) {
+      const safeImages = updates.images
+        .map((img) => String(img || '').trim())
+        .filter((img) => img.length > 0 && /^(\/|https?:\/\/)/.test(img));
+      const merged = product.primaryImage
+        ? [product.primaryImage, ...safeImages.filter((u) => u !== product.primaryImage)]
+        : safeImages;
+      if (merged.length > 0) {
+        product.images = Array.from(new Set(merged));
+        product.primaryImage = product.images[0];
+      }
+    } else if (product.primaryImage && !product.images.includes(product.primaryImage)) {
+      product.images = [product.primaryImage, ...product.images];
+    }
+    if (Array.isArray(updates.specifications)) {
+      product.specifications = updates.specifications
+        .map((spec) => ({
+          group: String(spec.group || 'General').trim() || 'General',
+          name: String(spec.name || '').trim(),
+          value: String(spec.value || '').trim(),
+        }))
+        .filter((spec) => spec.name.length > 0 && spec.value.length > 0);
+    }
+    if (Array.isArray(updates.variants)) {
+      const existingById = new Map(product.variants.map((v) => [v.id, v]));
+      const sanitizedVariants: ProductVariant[] = [];
+      const seenVariantSkus = new Set<string>();
+      for (let i = 0; i < updates.variants.length; i++) {
+        const raw = updates.variants[i];
+        const vSku = String(raw.sku || '').trim().toUpperCase();
+        const vTitle = String(raw.title || '').trim();
+        if (!vSku || !vTitle) continue;
+        if (seenVariantSkus.has(vSku)) {
+          return { success: false, statusCode: 400, error: `Duplicate variant SKU "${vSku}" in form.` };
+        }
+        seenVariantSkus.add(vSku);
+        const existing = raw.id ? existingById.get(raw.id) : undefined;
+        const vId = existing?.id || (raw.id && raw.id.trim() ? raw.id.trim() : `var_${product.id}_${Date.now()}_${i}`);
+        const vPrice = Number.isFinite(raw.priceCents) && raw.priceCents > 0 ? Math.round(raw.priceCents) : product.priceCents;
+        const vPromo =
+          raw.promotionalPriceCents && Number.isFinite(raw.promotionalPriceCents) && raw.promotionalPriceCents > 0
+            ? Math.round(raw.promotionalPriceCents)
+            : undefined;
+        const vReserved = existing?.reservedQuantity ?? Math.max(0, Math.round(raw.reservedQuantity || 0));
+        const vOnHand = Math.max(vReserved, Math.round(raw.onHandQuantity ?? existing?.onHandQuantity ?? 0));
+        sanitizedVariants.push({
+          id: vId,
+          sku: vSku,
+          title: vTitle,
+          attributeName: String(raw.attributeName || 'Edition').trim() || 'Edition',
+          attributeValue: String(raw.attributeValue || vTitle).trim() || vTitle,
+          priceCents: vPrice,
+          promotionalPriceCents: vPromo,
+          onHandQuantity: vOnHand,
+          reservedQuantity: vReserved,
+        });
+      }
+      product.variants = sanitizedVariants;
+      if (sanitizedVariants.length > 0) {
+        product.onHandQuantity = Math.max(
+          product.reservedQuantity,
+          sanitizedVariants.reduce((sum, v) => sum + v.onHandQuantity, 0)
+        );
+      }
+    }
+    if (updates.isActive !== undefined) product.isActive = Boolean(updates.isActive);
+    if (updates.isFeatured !== undefined) product.isFeatured = Boolean(updates.isFeatured);
+    if (updates.isNewArrival !== undefined) product.isNewArrival = Boolean(updates.isNewArrival);
+    if (updates.placementSlot !== undefined) product.placementSlot = updates.placementSlot;
+    if (updates.isPinnedToTop !== undefined) product.isPinnedToTop = Boolean(updates.isPinnedToTop);
+
+    product.updatedAt = new Date().toISOString();
+    this.products.set(product.id, product);
+
+    this.recordAuditLog({
+      actor,
+      role: 'inventory_manager',
+      action: 'MERCHANDISING_PRODUCT_UPDATED',
+      targetType: 'PRODUCT',
+      targetId: product.id,
+      category: 'account_management',
+      severity: 'info',
+      details: `Updated product "${product.name}" (SKU: ${product.sku}, Active: ${product.isActive}, Price: R ${(product.priceCents / 100).toFixed(2)}, Variants: ${product.variants.length}).`,
+    });
+
+    return { success: true, product };
+  }
+
+  duplicateAdminProduct(
+    productId: string,
+    actor: string
+  ): { success: boolean; statusCode?: number; product?: Product; error?: string } {
+    const source = this.products.get(productId);
+    if (!source) {
+      return { success: false, statusCode: 404, error: 'Source product not found' };
+    }
+
+    const existingSkus = new Set(Array.from(this.products.values()).map((p) => p.sku.toUpperCase()));
+    let suffix = '-COPY';
+    let counter = 2;
+    while (existingSkus.has(`${source.sku.toUpperCase()}${suffix}`)) {
+      suffix = `-COPY${counter}`;
+      counter += 1;
+    }
+
+    const now = new Date().toISOString();
+    const id = `prod_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const copyName = source.name.endsWith('(Copy)') ? source.name : `${source.name} (Copy)`;
+    const slugBase = copyName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    const slug = `${slugBase}-${crypto.randomBytes(2).toString('hex')}`;
+
+    const clonedVariants: ProductVariant[] = source.variants.map((v, idx) => ({
+      ...v,
+      id: `var_${id}_${idx}_${crypto.randomBytes(2).toString('hex')}`,
+      sku: `${v.sku}${suffix}`,
+      reservedQuantity: 0,
+    }));
+
+    const clonedProduct: Product = {
+      ...source,
+      id,
+      slug,
+      name: copyName,
+      sku: `${source.sku.toUpperCase()}${suffix}`,
+      images: [...source.images],
+      specifications: source.specifications.map((s) => ({ ...s })),
+      variants: clonedVariants,
+      reservedQuantity: 0,
+      isActive: false, // Draft by default until admin publishes
+      isFeatured: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.products.set(clonedProduct.id, clonedProduct);
+
+    this.recordAuditLog({
+      actor,
+      role: 'inventory_manager',
+      action: 'PRODUCT_DUPLICATED',
+      targetType: 'PRODUCT',
+      targetId: clonedProduct.id,
+      category: 'account_management',
+      severity: 'info',
+      details: `Duplicated "${source.name}" (${source.sku}) -> "${clonedProduct.name}" (${clonedProduct.sku}) as Draft.`,
+    });
+
+    return { success: true, product: clonedProduct };
+  }
+
+  getAdminInventory(): {
+    products: Product[];
+    movements: StockMovement[];
+    reservations: StockReservation[];
+    lowStockCount: number;
+  } {
+    const products = Array.from(this.products.values()).sort(
+      (a, b) => (a.onHandQuantity - a.reservedQuantity) - (b.onHandQuantity - b.reservedQuantity)
+    );
+    const lowStockCount = products.filter(
+      (p) => Math.max(0, p.onHandQuantity - p.reservedQuantity) <= p.lowStockThreshold
+    ).length;
+    return {
+      products,
+      movements: [...this.stockMovements].slice(0, 80),
+      reservations: Array.from(this.reservations.values()).slice(-50).reverse(),
+      lowStockCount,
+    };
+  }
+
+  adjustInventoryStock(params: {
+    productId: string;
+    variantId?: string;
+    quantityChange: number;
+    type: 'RECEIPT' | 'ADJUSTMENT' | 'DAMAGE' | 'RETURN';
+    reason: string;
+    actor: string;
+  }): { success: boolean; statusCode?: number; product?: Product; movement?: StockMovement; error?: string } {
+    const product = this.products.get(params.productId);
+    if (!product) {
+      return { success: false, statusCode: 404, error: 'Product not found' };
+    }
+
+    const delta = Math.round(params.quantityChange);
+    if (!Number.isFinite(delta) || delta === 0) {
+      return { success: false, statusCode: 400, error: 'Quantity adjustment must be a non-zero integer.' };
+    }
+
+    const now = new Date().toISOString();
+
+    if (params.variantId) {
+      const variant = product.variants.find((v) => v.id === params.variantId);
+      if (!variant) {
+        return { success: false, statusCode: 404, error: 'Selected variant SKU not found.' };
+      }
+      const nextVariantOnHand = variant.onHandQuantity + delta;
+      if (nextVariantOnHand < variant.reservedQuantity) {
+        return {
+          success: false,
+          statusCode: 409,
+          error: `Cannot reduce variant ${variant.sku} stock below ${variant.reservedQuantity} active reservation(s).`,
+        };
+      }
+      const nextAggregateOnHand = product.onHandQuantity + delta;
+      if (nextAggregateOnHand < product.reservedQuantity) {
+        return {
+          success: false,
+          statusCode: 409,
+          error: `Cannot reduce product stock below ${product.reservedQuantity} active checkout reservation(s).`,
+        };
+      }
+
+      const prevVariantOnHand = variant.onHandQuantity;
+      variant.onHandQuantity = nextVariantOnHand;
+      product.onHandQuantity = Math.max(
+        product.reservedQuantity,
+        product.variants.reduce((sum, v) => sum + v.onHandQuantity, 0)
+      );
+      product.updatedAt = now;
+      this.products.set(product.id, product);
+
+      const movement: StockMovement = {
+        id: `mov_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        productId: product.id,
+        variantId: variant.id,
+        sku: variant.sku,
+        type: params.type,
+        quantityChange: delta,
+        previousOnHand: prevVariantOnHand,
+        newOnHand: nextVariantOnHand,
+        reason: (params.reason || `Variant restock (${variant.title})`).trim(),
+        performedBy: params.actor,
+        timestamp: now,
+      };
+      this.stockMovements.unshift(movement);
+
+      this.recordAuditLog({
+        actor: params.actor,
+        role: 'inventory_manager',
+        action: 'INVENTORY_STOCK_ADJUSTED',
+        targetType: 'PRODUCT',
+        targetId: product.id,
+        category: 'inventory',
+        severity: delta < 0 ? 'warning' : 'info',
+        details: `${params.type}: Adjusted "${product.name}" variant "${variant.title}" (${variant.sku}) by ${delta > 0 ? `+${delta}` : delta} units (${prevVariantOnHand} -> ${nextVariantOnHand}). Reason: ${movement.reason}`,
+      });
+
+      return { success: true, product, movement };
+    }
+
+    const nextOnHand = product.onHandQuantity + delta;
+    if (nextOnHand < product.reservedQuantity) {
+      return {
+        success: false,
+        statusCode: 409,
+        error: `Cannot reduce stock below ${product.reservedQuantity} active checkout reservation(s).`,
+      };
+    }
+
+    const prevOnHand = product.onHandQuantity;
+    product.onHandQuantity = nextOnHand;
+    product.updatedAt = now;
+    this.products.set(product.id, product);
+
+    const movement: StockMovement = {
+      id: `mov_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      productId: product.id,
+      sku: product.sku,
+      type: params.type,
+      quantityChange: delta,
+      previousOnHand: prevOnHand,
+      newOnHand: nextOnHand,
+      reason: (params.reason || 'Manual depot stock adjustment').trim(),
+      performedBy: params.actor,
+      timestamp: now,
+    };
+    this.stockMovements.unshift(movement);
+
+    this.recordAuditLog({
+      actor: params.actor,
+      role: 'inventory_manager',
+      action: 'INVENTORY_STOCK_ADJUSTED',
+      targetType: 'PRODUCT',
+      targetId: product.id,
+      category: 'inventory',
+      severity: delta < 0 ? 'warning' : 'info',
+      details: `${params.type}: Adjusted "${product.name}" (${product.sku}) by ${delta > 0 ? `+${delta}` : delta} units (${prevOnHand} -> ${nextOnHand}). Reason: ${movement.reason}`,
+    });
+
+    return { success: true, product, movement };
+  }
+
+  // ---- Admin Customers & Payments ----
+
+  getAdminCustomers(filters?: { status?: string; search?: string }): CustomerAccount[] {
+    const orders = Array.from(this.orders.values());
+    let list = Array.from(this.customers.values()).map(({ account }) => {
+      const custOrders = orders.filter(
+        (o) =>
+          o.customerId === account.id ||
+          o.customerEmail.toLowerCase() === account.email.toLowerCase()
+      );
+      const totalSpendCents = custOrders
+        .filter((o) => o.status === 'PAID' || o.status === 'PROCESSING' || o.status === 'SHIPPED' || o.status === 'DELIVERED')
+        .reduce((sum, o) => sum + o.totalCents, 0);
+
+      // Strip sensitive fields like emailVerificationCode before returning to Admin list
+      const { emailVerificationCode: _hidden, ...safeAccount } = account;
+      return {
+        ...safeAccount,
+        orderCount: custOrders.length,
+        totalSpendCents,
+      };
+    });
+
+    if (filters?.status && filters.status !== 'ALL') {
+      list = list.filter((c) => c.status === filters.status);
+    }
+    if (filters?.search && filters.search.trim() !== '') {
+      const q = filters.search.trim().toLowerCase();
+      list = list.filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          c.email.toLowerCase().includes(q) ||
+          c.phone.toLowerCase().includes(q)
+      );
+    }
+
+    return list.sort((a, b) => (b.totalSpendCents || 0) - (a.totalSpendCents || 0));
+  }
+
+  updateCustomerAccountStatus(params: {
+    customerId: string;
+    status: CustomerAccountStatus;
+    reason?: string;
+    actor: string;
+  }): { success: boolean; statusCode?: number; customer?: CustomerAccount; error?: string } {
+    const record = this.customers.get(params.customerId);
+    if (!record) {
+      return { success: false, statusCode: 404, error: 'Customer account not found' };
+    }
+
+    const prevStatus = record.account.status;
+    record.account.status = params.status;
+    record.account.restrictionReason =
+      params.status === 'active'
+        ? undefined
+        : params.reason?.trim() || `Status set to ${params.status} by administration`;
+    record.account.statusUpdatedAt = new Date().toISOString();
+
+    this.recordAuditLog({
+      actor: params.actor,
+      role: 'admin',
+      action: `CUSTOMER_STATUS_${params.status.toUpperCase()}`,
+      targetType: 'CUSTOMER',
+      targetId: record.account.id,
+      category: 'account_management',
+      severity: params.status === 'blocked' ? 'critical' : params.status === 'restricted' ? 'warning' : 'info',
+      details: `Updated ${record.account.email} status from ${prevStatus.toUpperCase()} to ${params.status.toUpperCase()}. Reason: ${record.account.restrictionReason || 'Cleared by admin'}`,
+    });
+
+    const { emailVerificationCode: _hidden, ...safe } = record.account;
+    return { success: true, customer: safe };
+  }
+
+  getAdminPaymentsSummary(): {
+    attempts: Array<PaymentAttempt & { customerName: string; customerEmail: string; orderStatus: OrderStatus }>;
+    totalSettledCents: number;
+    failedCount: number;
+    pendingCount: number;
+    gateways: StoreSettings;
+  } {
+    const attempts: Array<PaymentAttempt & { customerName: string; customerEmail: string; orderStatus: OrderStatus }> = [];
+    let totalSettledCents = 0;
+    let failedCount = 0;
+    let pendingCount = 0;
+
+    for (const order of this.orders.values()) {
+      if (order.status === 'PAID' || order.status === 'PROCESSING' || order.status === 'SHIPPED' || order.status === 'DELIVERED') {
+        totalSettledCents += order.totalCents;
+      } else if (order.status === 'PAYMENT_FAILED' || order.status === 'FULFILMENT_ON_HOLD') {
+        failedCount++;
+      } else if (order.status === 'PENDING_PAYMENT') {
+        pendingCount++;
+      }
+
+      if (order.paymentAttempts.length > 0) {
+        for (const att of order.paymentAttempts) {
+          attempts.push({
+            ...att,
+            customerName: order.customerName,
+            customerEmail: order.customerEmail,
+            orderStatus: order.status,
+          });
+        }
+      } else {
+        attempts.push({
+          id: `att_order_${order.reference}`,
+          orderReference: order.reference,
+          provider: order.paymentMethod,
+          amountCents: order.totalCents,
+          currency: order.currency,
+          status:
+            order.status === 'PAID' || order.status === 'PROCESSING' || order.status === 'SHIPPED' || order.status === 'DELIVERED'
+              ? 'SUCCESSFUL'
+              : order.status === 'PAYMENT_FAILED'
+                ? 'FAILED'
+                : 'PENDING',
+          createdAt: order.createdAt,
+          updatedAt: order.updatedAt,
+          customerName: order.customerName,
+          customerEmail: order.customerEmail,
+          orderStatus: order.status,
+        });
+      }
+    }
+
+    attempts.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+
+    return {
+      attempts,
+      totalSettledCents,
+      failedCount,
+      pendingCount,
+      gateways: this.getSettings(),
+    };
+  }
+
+  // ---- Support Tickets ----
+
+  getSupportTickets(filters?: { status?: string; priority?: string; search?: string }): SupportTicket[] {
+    let list = Array.from(this.supportTickets.values());
+    if (filters?.status && filters.status !== 'ALL') {
+      list = list.filter((t) => t.status === filters.status);
+    }
+    if (filters?.priority && filters.priority !== 'ALL') {
+      list = list.filter((t) => t.priority === filters.priority);
+    }
+    if (filters?.search && filters.search.trim() !== '') {
+      const q = filters.search.trim().toLowerCase();
+      list = list.filter(
+        (t) =>
+          t.reference.toLowerCase().includes(q) ||
+          t.subject.toLowerCase().includes(q) ||
+          t.customerName.toLowerCase().includes(q) ||
+          t.customerEmail.toLowerCase().includes(q)
+      );
+    }
+    return list.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  }
+
+  createSupportTicket(params: {
+    customerName: string;
+    customerEmail: string;
+    subject: string;
+    message: string;
+    category?: SupportTicket['category'];
+    priority?: SupportTicketPriority;
+    orderReference?: string;
+  }): SupportTicket {
+    const now = new Date().toISOString();
+    const num = 104 + this.supportTickets.size;
+    const id = `tkt_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+    const ticket: SupportTicket = {
+      id,
+      reference: `TKT-2026-${num}`,
+      customerName: params.customerName.trim(),
+      customerEmail: params.customerEmail.trim().toLowerCase(),
+      orderReference: params.orderReference?.trim() || undefined,
+      subject: params.subject.trim() || 'General Storefront Inquiry',
+      category: params.category || 'general',
+      priority: params.priority || 'medium',
+      status: 'open',
+      replies: [
+        {
+          id: `rep_${Date.now()}`,
+          authorName: params.customerName.trim(),
+          authorRole: 'customer',
+          message: params.message.trim(),
+          createdAt: now,
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.supportTickets.set(ticket.id, ticket);
+    return ticket;
+  }
+
+  updateSupportTicket(params: {
+    id: string;
+    status?: SupportTicketStatus;
+    priority?: SupportTicketPriority;
+    assignedToId?: string;
+    replyMessage?: string;
+    actorName: string;
+    actorRole: StaffRole;
+  }): { success: boolean; statusCode?: number; ticket?: SupportTicket; error?: string } {
+    const ticket = this.supportTickets.get(params.id);
+    if (!ticket) {
+      return { success: false, statusCode: 404, error: 'Support ticket not found' };
+    }
+
+    const now = new Date().toISOString();
+    if (params.status) ticket.status = params.status;
+    if (params.priority) ticket.priority = params.priority;
+    if (params.assignedToId !== undefined) {
+      const staffRec = this.staff.get(params.assignedToId);
+      if (staffRec) {
+        ticket.assignedToId = staffRec.account.id;
+        ticket.assignedToName = staffRec.account.name;
+      }
+    }
+    if (params.replyMessage && params.replyMessage.trim() !== '') {
+      ticket.replies.push({
+        id: `rep_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        authorName: params.actorName,
+        authorRole: params.actorRole,
+        message: params.replyMessage.trim(),
+        createdAt: now,
+      });
+      if (ticket.status === 'open') {
+        ticket.status = 'in_progress';
+      }
+    }
+    ticket.updatedAt = now;
+    this.supportTickets.set(ticket.id, ticket);
+
+    this.recordAuditLog({
+      actor: params.actorName,
+      role: params.actorRole,
+      action: 'SUPPORT_TICKET_UPDATED',
+      targetType: 'TICKET',
+      targetId: ticket.reference,
+      category: 'account_management',
+      severity: 'info',
+      details: `Ticket ${ticket.reference} updated (Status: ${ticket.status}, Priority: ${ticket.priority}).`,
+    });
+
+    return { success: true, ticket };
+  }
+
+  // ---- Promotions & Coupons ----
+
+  getAdminPromotions(): { coupons: CouponDiscount[]; banners: PromotionalBanner[] } {
+    return {
+      coupons: Array.from(this.coupons.values()),
+      banners: Array.from(this.promotionalBanners.values()),
+    };
+  }
+
+  createOrUpdateCoupon(
+    params: {
+      code: string;
+      type: 'PERCENTAGE' | 'FIXED_CENTS';
+      value: number;
+      minOrderCents: number;
+      description: string;
+      maxUses?: number;
+      isActive?: boolean;
+    },
+    actor: string
+  ): { success: boolean; statusCode?: number; coupon?: CouponDiscount; error?: string } {
+    const cleanCode = (params.code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!cleanCode || cleanCode.length < 3) {
+      return { success: false, statusCode: 400, error: 'Coupon code must be at least 3 alphanumeric characters.' };
+    }
+    if (!Number.isFinite(params.value) || params.value <= 0) {
+      return { success: false, statusCode: 400, error: 'Discount value must be greater than zero.' };
+    }
+    if (params.type === 'PERCENTAGE' && params.value > 90) {
+      return { success: false, statusCode: 400, error: 'Percentage discount cannot exceed 90%.' };
+    }
+
+    const existing = this.coupons.get(cleanCode);
+    const coupon: CouponDiscount = {
+      code: cleanCode,
+      type: params.type,
+      value: Math.round(params.value),
+      minOrderCents: Math.max(0, Math.round(params.minOrderCents || 0)),
+      description: (params.description || `${cleanCode} promotional voucher`).trim(),
+      isActive: params.isActive ?? existing?.isActive ?? true,
+      createdAt: existing?.createdAt || new Date().toISOString(),
+      usageCount: existing?.usageCount || 0,
+      maxUses: params.maxUses ? Math.max(1, Math.round(params.maxUses)) : existing?.maxUses,
+    };
+
+    this.coupons.set(cleanCode, coupon);
+    this.recordAuditLog({
+      actor,
+      role: 'admin',
+      action: existing ? 'COUPON_UPDATED' : 'COUPON_CREATED',
+      targetType: 'PROMOTION',
+      targetId: cleanCode,
+      category: 'account_management',
+      severity: 'info',
+      details: `Promo voucher ${cleanCode} saved (${coupon.type}: ${coupon.value}, Active: ${coupon.isActive}).`,
+    });
+
+    return { success: true, coupon };
+  }
+
+  deleteCoupon(code: string, actor: string): boolean {
+    const cleanCode = code.trim().toUpperCase();
+    const deleted = this.coupons.delete(cleanCode);
+    if (deleted) {
+      this.recordAuditLog({
+        actor,
+        role: 'admin',
+        action: 'COUPON_DELETED',
+        targetType: 'PROMOTION',
+        targetId: cleanCode,
+        category: 'account_management',
+        severity: 'warning',
+        details: `Deleted promotional coupon ${cleanCode}.`,
+      });
+    }
+    return deleted;
+  }
+
+  updatePromotionalBanner(
+    id: string,
+    updates: Partial<{ title: string; subtitle: string; discountCode: string; isActive: boolean }>,
+    actor: string
+  ): { success: boolean; statusCode?: number; banner?: PromotionalBanner; error?: string } {
+    const banner = this.promotionalBanners.get(id);
+    if (!banner) {
+      return { success: false, statusCode: 404, error: 'Promotional banner not found' };
+    }
+    if (updates.title !== undefined && updates.title.trim()) banner.title = updates.title.trim();
+    if (updates.subtitle !== undefined && updates.subtitle.trim()) banner.subtitle = updates.subtitle.trim();
+    if (updates.discountCode !== undefined) banner.discountCode = updates.discountCode.trim().toUpperCase() || undefined;
+    if (updates.isActive !== undefined) banner.isActive = Boolean(updates.isActive);
+
+    this.promotionalBanners.set(id, banner);
+    this.recordAuditLog({
+      actor,
+      role: 'admin',
+      action: 'BANNER_UPDATED',
+      targetType: 'PROMOTION',
+      targetId: id,
+      category: 'account_management',
+      severity: 'info',
+      details: `Updated campaign banner "${banner.title}" (Active: ${banner.isActive}).`,
+    });
+
+    return { success: true, banner };
+  }
+
+  // ---- Reports & Safe CSV Export ----
+
+  generateAdminReport(params: {
+    type: 'sales' | 'inventory' | 'vat' | 'abandoned_carts';
+    timeframe?: string;
+  }): {
+    reportTitle: string;
+    generatedAt: string;
+    headers: string[];
+    rows: Array<Array<string | number>>;
+    summary: Record<string, string | number>;
+    csvContent: string;
+  } {
+    const nowIso = new Date().toISOString();
+    const reportType = params.type || 'sales';
+
+    if (reportType === 'inventory') {
+      const headers = ['SKU', 'Product Name', 'Brand', 'Category', 'On Hand', 'Reserved', 'Available', 'Unit Price (ZAR)', 'Stock Value (ZAR)'];
+      let totalValueCents = 0;
+      const rows = Array.from(this.products.values()).map((p) => {
+        const avail = Math.max(0, p.onHandQuantity - p.reservedQuantity);
+        const unitCents = p.promotionalPriceCents || p.priceCents;
+        const valCents = unitCents * p.onHandQuantity;
+        totalValueCents += valCents;
+        return [
+          p.sku,
+          p.name,
+          p.brand,
+          p.category,
+          p.onHandQuantity,
+          p.reservedQuantity,
+          avail,
+          (unitCents / 100).toFixed(2),
+          (valCents / 100).toFixed(2),
+        ];
+      });
+      return {
+        reportTitle: 'Sandton Depot Inventory Valuation Report',
+        generatedAt: nowIso,
+        headers,
+        rows,
+        summary: {
+          totalSkus: rows.length,
+          totalValuationZAR: `R ${(totalValueCents / 100).toFixed(2)}`,
+        },
+        csvContent: buildSafeCsvReport(headers, rows),
+      };
+    }
+
+    if (reportType === 'vat') {
+      const headers = ['Order Ref', 'Date', 'Customer', 'Status', 'Excl. VAT (ZAR)', '15% SA VAT (ZAR)', 'Total Incl. VAT (ZAR)'];
+      let totalVatCents = 0;
+      let totalGrossCents = 0;
+      const paidOrders = this.getAdminOrders().filter(
+        (o) => o.status === 'PAID' || o.status === 'PROCESSING' || o.status === 'SHIPPED' || o.status === 'DELIVERED'
+      );
+      const rows = paidOrders.map((o) => {
+        totalVatCents += o.taxCents;
+        totalGrossCents += o.totalCents;
+        const exclCents = o.totalCents - o.taxCents;
+        return [
+          o.reference,
+          o.createdAt.slice(0, 10),
+          o.customerName,
+          o.status,
+          (exclCents / 100).toFixed(2),
+          (o.taxCents / 100).toFixed(2),
+          (o.totalCents / 100).toFixed(2),
+        ];
+      });
+      return {
+        reportTitle: 'South Africa 15% VAT Tax Output Summary',
+        generatedAt: nowIso,
+        headers,
+        rows,
+        summary: {
+          qualifyingOrders: paidOrders.length,
+          outputVatZAR: `R ${(totalVatCents / 100).toFixed(2)}`,
+          grossRevenueZAR: `R ${(totalGrossCents / 100).toFixed(2)}`,
+        },
+        csvContent: buildSafeCsvReport(headers, rows),
+      };
+    }
+
+    if (reportType === 'abandoned_carts') {
+      const headers = ['Cart ID', 'Status', 'Customer Email', 'Items', 'Subtotal (ZAR)', 'Incentive Code', 'Reminders Sent', 'Last Activity'];
+      const carts = Array.from(this.abandonedCarts.values());
+      const rows = carts.map((c) => [
+        c.id,
+        c.status,
+        c.customerEmail || 'Anonymous session',
+        c.itemCount,
+        (c.subtotalCents / 100).toFixed(2),
+        c.recoveryIncentiveCode || 'None',
+        c.reminderCount,
+        c.lastActivityAt.slice(0, 16).replace('T', ' '),
+      ]);
+      const abandonedVal = carts
+        .filter((c) => c.status === 'ABANDONED')
+        .reduce((s, c) => s + c.subtotalCents, 0);
+      return {
+        reportTitle: 'Abandoned Cart Recovery Pipeline Report',
+        generatedAt: nowIso,
+        headers,
+        rows,
+        summary: {
+          trackedCarts: carts.length,
+          recoverableValueZAR: `R ${(abandonedVal / 100).toFixed(2)}`,
+        },
+        csvContent: buildSafeCsvReport(headers, rows),
+      };
+    }
+
+    // Default: Sales & Revenue Summary
+    const headers = ['Order Ref', 'Created At', 'Customer', 'Province', 'Payment Method', 'Status', 'Total (ZAR)'];
+    const orders = this.getAdminOrders();
+    let grossCents = 0;
+    const rows = orders.map((o) => {
+      if (o.status === 'PAID' || o.status === 'PROCESSING' || o.status === 'SHIPPED' || o.status === 'DELIVERED') {
+        grossCents += o.totalCents;
+      }
+      return [
+        o.reference,
+        o.createdAt.slice(0, 10),
+        o.customerName,
+        o.shippingAddress?.province || 'Gauteng',
+        o.paymentMethod.toUpperCase(),
+        o.status,
+        (o.totalCents / 100).toFixed(2),
+      ];
+    });
+    return {
+      reportTitle: 'Mevo Tech Orders & Revenue Summary',
+      generatedAt: nowIso,
+      headers,
+      rows,
+      summary: {
+        totalOrders: orders.length,
+        paidRevenueZAR: `R ${(grossCents / 100).toFixed(2)}`,
+      },
+      csvContent: buildSafeCsvReport(headers, rows),
+    };
+  }
+
+  // ---- Store Settings ----
+
+  updateStoreSettings(
+    updates: Partial<StoreSettings>,
+    actor: string
+  ): { success: boolean; statusCode?: number; settings?: StoreSettings; error?: string } {
+    if (updates.freeShippingThresholdCents !== undefined) {
+      if (!Number.isFinite(updates.freeShippingThresholdCents) || updates.freeShippingThresholdCents < 0) {
+        return { success: false, statusCode: 400, error: 'Free shipping threshold must be >= 0 cents.' };
+      }
+      this.settings.freeShippingThresholdCents = Math.round(updates.freeShippingThresholdCents);
+    }
+    if (updates.storeName !== undefined && updates.storeName.trim()) {
+      this.settings.storeName = updates.storeName.trim();
+    }
+    if (updates.supportEmail !== undefined && updates.supportEmail.includes('@')) {
+      this.settings.supportEmail = updates.supportEmail.trim().toLowerCase();
+    }
+    if (updates.supportPhone !== undefined && updates.supportPhone.trim()) {
+      this.settings.supportPhone = updates.supportPhone.trim();
+    }
+    if (updates.address !== undefined && updates.address.trim()) {
+      this.settings.address = updates.address.trim();
+    }
+    if (updates.payFastEnabled !== undefined) this.settings.payFastEnabled = Boolean(updates.payFastEnabled);
+    if (updates.payFlexEnabled !== undefined) this.settings.payFlexEnabled = Boolean(updates.payFlexEnabled);
+    if (updates.ozowEnabled !== undefined) this.settings.ozowEnabled = Boolean(updates.ozowEnabled);
+    if (updates.paystackEnabled !== undefined) this.settings.paystackEnabled = Boolean(updates.paystackEnabled);
+    if (updates.cryptoEnabled !== undefined) this.settings.cryptoEnabled = Boolean(updates.cryptoEnabled);
+    if (updates.maintenanceMode !== undefined) this.settings.maintenanceMode = Boolean(updates.maintenanceMode);
+
+    this.recordAuditLog({
+      actor,
+      role: 'owner',
+      action: 'STORE_SETTINGS_UPDATED',
+      targetType: 'SETTINGS',
+      targetId: 'store_settings',
+      category: 'account_management',
+      severity: updates.maintenanceMode ? 'warning' : 'info',
+      details: `Updated store configuration (Free shipping >= R ${(this.settings.freeShippingThresholdCents / 100).toFixed(2)}, Maintenance: ${this.settings.maintenanceMode}).`,
+    });
+
+    return { success: true, settings: this.getSettings() };
+  }
+
+  // ---- Staff Management ----
+
+  getStaffMembers(): StaffMember[] {
+    return Array.from(this.staff.values()).map((s) => ({ ...s.account }));
+  }
+
+  createStaffMember(params: {
+    name: string;
+    email: string;
+    role: StaffRole;
+    department: string;
+    password: string;
+    actor: string;
+  }): { success: boolean; statusCode?: number; staff?: StaffMember; error?: string } {
+    const cleanEmail = (params.email || '').trim().toLowerCase();
+    const cleanName = (params.name || '').trim();
+    const cleanPassword = (params.password || '').trim();
+
+    if (!cleanName || !cleanEmail || !cleanEmail.includes('@')) {
+      return { success: false, statusCode: 400, error: 'Valid staff name and email are required.' };
+    }
+    if (cleanPassword.length < 8) {
+      return { success: false, statusCode: 400, error: 'Initial staff password must be at least 8 characters.' };
+    }
+    for (const s of this.staff.values()) {
+      if (s.account.email.toLowerCase() === cleanEmail) {
+        return { success: false, statusCode: 409, error: 'A staff member with this email already exists.' };
+      }
+    }
+
+    const member: StaffMember = {
+      id: `staff_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      name: cleanName,
+      email: cleanEmail,
+      role: params.role || 'customer_support',
+      status: 'active',
+      department: (params.department || 'Operations').trim(),
+      hasPassword: true,
+      createdAt: new Date().toISOString(),
+    };
+    this.staff.set(member.id, {
+      account: member,
+      passwordHash: hashPassword(cleanPassword),
+    });
+
+    this.recordAuditLog({
+      actor: params.actor,
+      role: 'owner',
+      action: 'STAFF_MEMBER_ADDED',
+      targetType: 'STAFF',
+      targetId: member.id,
+      category: 'security',
+      severity: 'info',
+      details: `Provisioned staff account for ${member.name} (${member.email}) with role ${member.role}.`,
+    });
+
+    return { success: true, staff: { ...member } };
+  }
+
+  updateStaffMember(params: {
+    id: string;
+    role?: StaffRole;
+    status?: 'active' | 'suspended';
+    department?: string;
+    actingStaffId: string;
+    actor: string;
+  }): { success: boolean; statusCode?: number; staff?: StaffMember; error?: string } {
+    const record = this.staff.get(params.id);
+    if (!record) {
+      return { success: false, statusCode: 404, error: 'Staff member not found' };
+    }
+
+    const activeOwners = Array.from(this.staff.values()).filter(
+      (s) => s.account.role === 'owner' && s.account.status === 'active'
+    );
+    const isLastActiveOwner =
+      record.account.role === 'owner' && record.account.status === 'active' && activeOwners.length <= 1;
+
+    if (params.status === 'suspended' && (params.id === params.actingStaffId || isLastActiveOwner)) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: 'Cannot suspend your own session or the last active Owner account.',
+      };
+    }
+    if (params.role && params.role !== 'owner' && isLastActiveOwner) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: 'Cannot demote the last active Owner administrator.',
+      };
+    }
+
+    if (params.role) record.account.role = params.role;
+    if (params.status) record.account.status = params.status;
+    if (params.department !== undefined && params.department.trim()) {
+      record.account.department = params.department.trim();
+    }
+
+    this.recordAuditLog({
+      actor: params.actor,
+      role: 'owner',
+      action: 'STAFF_ROLE_OR_STATUS_UPDATED',
+      targetType: 'STAFF',
+      targetId: record.account.id,
+      category: 'security',
+      severity: params.status === 'suspended' ? 'warning' : 'info',
+      details: `Updated staff ${record.account.email}: role=${record.account.role}, status=${record.account.status}.`,
+    });
+
+    return { success: true, staff: { ...record.account } };
+  }
+
+  deleteStaffMember(params: {
+    id: string;
+    actingStaffId: string;
+    actor: string;
+  }): { success: boolean; statusCode?: number; error?: string } {
+    const record = this.staff.get(params.id);
+    if (!record) {
+      return { success: false, statusCode: 404, error: 'Staff member not found' };
+    }
+    if (params.id === params.actingStaffId) {
+      return { success: false, statusCode: 400, error: 'Cannot delete your own active staff account.' };
+    }
+    const activeOwners = Array.from(this.staff.values()).filter(
+      (s) => s.account.role === 'owner' && s.account.status === 'active'
+    );
+    if (record.account.role === 'owner' && record.account.status === 'active' && activeOwners.length <= 1) {
+      return { success: false, statusCode: 400, error: 'Cannot remove the last active Owner administrator.' };
+    }
+
+    this.staff.delete(params.id);
+    this.recordAuditLog({
+      actor: params.actor,
+      role: 'owner',
+      action: 'STAFF_MEMBER_REMOVED',
+      targetType: 'STAFF',
+      targetId: params.id,
+      category: 'security',
+      severity: 'warning',
+      details: `Removed staff member ${record.account.email} (${record.account.role}).`,
+    });
+
+    return { success: true };
+  }
+
+  // ---- Security Posture ----
+
+  getAdminSecurityPosture(): AdminSecurityPosture {
+    const sessions = getAdminSessionStats();
+    const customers = Array.from(this.customers.values()).map((c) => c.account);
+    const dayAgoMs = Date.now() - 24 * 60 * 60 * 1000;
+
+    const failedAuthEvents24h = this.auditLogs.filter(
+      (l) =>
+        new Date(l.timestamp).getTime() >= dayAgoMs &&
+        l.category === 'auth' &&
+        (l.action.includes('FAILED') || l.action.includes('BLOCKED'))
+    ).length;
+
+    const paymentTamperEvents24h = this.auditLogs.filter(
+      (l) =>
+        new Date(l.timestamp).getTime() >= dayAgoMs &&
+        (l.action.includes('SIGNATURE_TAMPERED') || l.action.includes('AMOUNT_MISMATCH'))
+    ).length;
+
+    return {
+      passwordHashing: 'bcrypt (10 cryptographic salt rounds) + timing-safe secret comparison',
+      authMode: this.getConfiguredEnvAdminPasscode() ? 'env_passcode' : 'claimed_admin_password',
+      bootstrapLocked: !this.isAdminSetupRequired(),
+      activeAdminSessions: sessions.activeCount,
+      revokedSessionsCount: sessions.revokedCount,
+      blockedCustomersCount: customers.filter((c) => c.status === 'blocked').length,
+      restrictedCustomersCount: customers.filter((c) => c.status === 'restricted').length,
+      failedAuthEvents24h,
+      paymentTamperEvents24h,
+      rateLimiters: [
+        { name: 'Admin & Customer Auth Limiter', window: '15 min', maxRequests: 20 },
+        { name: 'Checkout Anti-Hoarding Limiter', window: '15 min', maxRequests: 40 },
+        { name: 'Email & Reminder Relay Limiter', window: '10 min', maxRequests: 5 },
+        { name: 'General API Rate Limiter', window: '15 min', maxRequests: 600 },
+      ],
+      recentSecurityEvents: this.auditLogs
+        .filter((l) => l.category === 'auth' || l.category === 'security' || l.severity === 'critical')
+        .slice(0, 15),
+    };
+  }
+
+  // ---- Personalization, Behavioral Telemetry & Third-Party Software/Support Ad Engine ----
+
+  private seedThirdPartyAds() {
+    const now = new Date().toISOString();
+    for (const offer of DEFAULT_SOFTWARE_SUPPORT_ADS) {
+      this.thirdPartyAds.set(offer.id, {
+        ...offer,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  }
+
+  private seedCustomerBehaviors() {
+    const now = Date.now();
+    const seeded: CustomerBehaviorEvent[] = [
+      {
+        id: 'beh_seed_1',
+        customerId: 'cust_blacquebeat',
+        customerEmail: 'blacquebeat@gmail.com',
+        sessionId: 'sess_seed_blacque_desktop_live',
+        type: 'product_view',
+        productId: 'prod_lumina_34_oled',
+        productName: 'Lumina 34" Curved QD-OLED Gaming Monitor',
+        category: 'Monitors & Displays',
+        brand: 'Lumina Vision',
+        timestamp: new Date(now - 3600_000 * 6).toISOString(),
+      },
+      {
+        id: 'beh_seed_2',
+        customerId: 'cust_blacquebeat',
+        customerEmail: 'blacquebeat@gmail.com',
+        sessionId: 'sess_seed_blacque_desktop_live',
+        type: 'search',
+        searchQuery: 'StudioBook OLED color calibration',
+        category: 'Laptops & Notebooks',
+        timestamp: new Date(now - 3600_000 * 5).toISOString(),
+      },
+      {
+        id: 'beh_seed_3',
+        customerId: 'cust_blacquebeat',
+        customerEmail: 'blacquebeat@gmail.com',
+        sessionId: 'sess_seed_blacque_desktop_live',
+        type: 'cart_add',
+        productId: 'prod_studiobook_16',
+        productName: 'Mevo StudioBook Pro 16',
+        category: 'Laptops & Notebooks',
+        brand: 'Mevo Precision',
+        timestamp: new Date(now - 3600_000 * 2).toISOString(),
+      },
+      {
+        id: 'beh_seed_4',
+        customerId: 'cust_shopper_demo',
+        customerEmail: 'shopper@mevotech.co.za',
+        type: 'product_view',
+        productId: 'prod_studiobook_16',
+        productName: 'Mevo StudioBook Pro 16',
+        category: 'Laptops & Notebooks',
+        brand: 'Mevo Precision',
+        timestamp: new Date(now - 3600_000 * 12).toISOString(),
+      },
+    ];
+    this.customerBehaviors.push(...seeded);
+  }
+
+  recordBehaviorEvent(params: {
+    type: CustomerBehaviorEventType;
+    customerId?: string;
+    customerEmail?: string;
+    sessionId?: string;
+    productId?: string;
+    category?: string;
+    brand?: string;
+    searchQuery?: string;
+    couponCode?: string;
+    adOfferId?: string;
+  }): CustomerBehaviorEvent {
+    const prod = params.productId ? this.products.get(params.productId) : undefined;
+    const customerRecord = params.customerId ? this.customers.get(params.customerId)?.account : undefined;
+    const customerId = customerRecord?.id;
+    const customerEmail =
+      customerRecord?.email ||
+      (params.customerEmail ? params.customerEmail.trim().toLowerCase() : undefined);
+
+    if (customerId && params.sessionId) {
+      this.sessionCustomerLinks.set(params.sessionId.trim(), customerId);
+    }
+
+    const event: CustomerBehaviorEvent = {
+      id: `beh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      customerId,
+      customerEmail,
+      sessionId: params.sessionId?.trim() || undefined,
+      type: params.type,
+      productId: prod?.id || params.productId,
+      productName: prod?.name,
+      category: params.category?.trim() || prod?.category,
+      brand: params.brand?.trim() || prod?.brand,
+      searchQuery: params.searchQuery?.trim().slice(0, 120) || undefined,
+      couponCode: params.couponCode?.trim().toUpperCase().slice(0, 40) || undefined,
+      adOfferId: params.adOfferId?.trim() || undefined,
+      timestamp: new Date().toISOString(),
+    };
+
+    this.customerBehaviors.unshift(event);
+    if (this.customerBehaviors.length > 5000) {
+      this.customerBehaviors = this.customerBehaviors.slice(0, 5000);
+    }
+
+    return event;
+  }
+
+  private getCustomerEvents(customerId?: string, customerEmail?: string, sessionId?: string): CustomerBehaviorEvent[] {
+    const cleanEmail = customerEmail?.trim().toLowerCase();
+    const linkedSessions = new Set<string>();
+    if (sessionId) linkedSessions.add(sessionId.trim());
+    if (customerId) {
+      for (const [sess, cid] of this.sessionCustomerLinks.entries()) {
+        if (cid === customerId) linkedSessions.add(sess);
+      }
+      for (const cart of this.abandonedCarts.values()) {
+        if (cart.customerId === customerId && cart.sessionId) {
+          linkedSessions.add(cart.sessionId);
+        }
+      }
+    }
+
+    return this.customerBehaviors.filter((ev) => {
+      if (customerId && ev.customerId === customerId) return true;
+      if (cleanEmail && ev.customerEmail?.toLowerCase() === cleanEmail) return true;
+      if (ev.sessionId && linkedSessions.has(ev.sessionId)) return true;
+      return false;
+    });
+  }
+
+  getPersonalizedExperience(params: {
+    customerId?: string;
+    customerEmail?: string;
+    sessionId?: string;
+    contextCategory?: string;
+  }): TailoredExperiencePayload {
+    const products = Array.from(this.products.values());
+    const coupons = Array.from(this.coupons.values());
+    const thirdPartyAds = Array.from(this.thirdPartyAds.values());
+
+    const customerRecord = params.customerId
+      ? this.customers.get(params.customerId)?.account
+      : params.customerEmail
+        ? this.getCustomerByEmail(params.customerEmail)
+        : undefined;
+
+    const cleanId = customerRecord?.id;
+    const cleanEmail = customerRecord?.email?.toLowerCase();
+    const cleanSession = params.sessionId?.trim();
+
+    const orders = cleanId || cleanEmail ? this.getCustomerOrders(cleanId || cleanEmail!) : [];
+
+    const carts = Array.from(this.abandonedCarts.values()).filter((cart) => {
+      if (cleanId && cart.customerId === cleanId) return true;
+      if (cleanEmail && cart.customerEmail?.toLowerCase() === cleanEmail) return true;
+      if (cleanSession && cart.sessionId === cleanSession) return true;
+      return false;
+    });
+
+    const priceAlerts = cleanEmail ? this.getPriceAlertsByEmail(cleanEmail) : [];
+    const supportTickets = cleanEmail
+      ? Array.from(this.supportTickets.values()).filter(
+          (t) => t.customerEmail.toLowerCase() === cleanEmail
+        )
+      : [];
+
+    const events = this.getCustomerEvents(cleanId, cleanEmail, cleanSession);
+
+    return buildTailoredExperience({
+      products,
+      orders,
+      carts,
+      wishlistProductIds: customerRecord?.favourites || [],
+      priceAlerts,
+      supportTickets,
+      events,
+      coupons,
+      thirdPartyAds,
+      contextCategory: params.contextCategory,
+    });
+  }
+
+  getAdminCustomerDossier(customerId: string): AdminCustomerDossier | null {
+    const record = this.customers.get(customerId);
+    if (!record) return null;
+
+    const { emailVerificationCode: _hidden, ...safeProfile } = record.account;
+    const products = Array.from(this.products.values());
+    const productById = new Map<string, Product>(products.map((p) => [p.id, p]));
+
+    const allOrders = this.getCustomerOrders(record.account.id).length > 0
+      ? this.getCustomerOrders(record.account.id)
+      : this.getCustomerOrders(record.account.email);
+
+    const isCurrentStatus = (status: OrderStatus) =>
+      status === 'PENDING_PAYMENT' ||
+      status === 'PAID' ||
+      status === 'PROCESSING' ||
+      status === 'SHIPPED' ||
+      status === 'FULFILMENT_ON_HOLD' ||
+      status === 'REFUND_PENDING';
+
+    const currentOrders = allOrders.filter((o) => isCurrentStatus(o.status));
+    const buyHistory = allOrders.filter((o) => !isCurrentStatus(o.status));
+
+    const totalSpendCents = allOrders
+      .filter((o) => o.status === 'PAID' || o.status === 'PROCESSING' || o.status === 'SHIPPED' || o.status === 'DELIVERED')
+      .reduce((sum, o) => sum + o.totalCents, 0);
+
+    // Aggregate itemized purchased products rollup across all paid/processing/shipped/delivered orders
+    const itemMap = new Map<string, PurchasedItemSummary>();
+    for (const order of allOrders) {
+      const countsAsPurchased =
+        order.status === 'PAID' ||
+        order.status === 'PROCESSING' ||
+        order.status === 'SHIPPED' ||
+        order.status === 'DELIVERED';
+      if (!countsAsPurchased) continue;
+
+      for (const item of order.items) {
+        const prod = productById.get(item.productId);
+        const existing = itemMap.get(item.productId);
+        if (existing) {
+          existing.unitsPurchased += item.quantity;
+          existing.totalSpentCents += item.totalCents;
+          if (order.createdAt > existing.lastPurchasedAt) {
+            existing.lastPurchasedAt = order.createdAt;
+          }
+        } else {
+          itemMap.set(item.productId, {
+            productId: item.productId,
+            sku: item.sku,
+            name: item.name,
+            brand: item.brand,
+            category: prod?.category || 'Hardware',
+            unitsPurchased: item.quantity,
+            totalSpentCents: item.totalCents,
+            lastPurchasedAt: order.createdAt,
+          });
+        }
+      }
+    }
+
+    const linkedSessions = new Set<string>();
+    for (const [sess, cid] of this.sessionCustomerLinks.entries()) {
+      if (cid === record.account.id) linkedSessions.add(sess);
+    }
+
+    const customerCarts = Array.from(this.abandonedCarts.values())
+      .filter(
+        (c) =>
+          c.customerId === record.account.id ||
+          c.customerEmail?.toLowerCase() === record.account.email.toLowerCase() ||
+          linkedSessions.has(c.sessionId)
+      )
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+
+    const activeCarts = customerCarts.filter((c) => c.status === 'ACTIVE');
+    const abandonedCarts = customerCarts.filter((c) => c.status === 'ABANDONED');
+    const recoveredCarts = customerCarts.filter((c) => c.status === 'RECOVERED');
+
+    const favouriteProducts = (record.account.favourites || [])
+      .map((pid) => productById.get(pid))
+      .filter((p): p is Product => Boolean(p));
+
+    const priceAlerts = this.getPriceAlertsByEmail(record.account.email);
+    const supportTickets = Array.from(this.supportTickets.values())
+      .filter((t) => t.customerEmail.toLowerCase() === record.account.email.toLowerCase())
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+
+    const recentEvents = this.getCustomerEvents(record.account.id, record.account.email).slice(0, 40);
+
+    const behaviorProfile = computeCustomerTendencyProfile({
+      products,
+      orders: allOrders,
+      carts: customerCarts,
+      wishlistProductIds: record.account.favourites || [],
+      priceAlerts,
+      supportTickets,
+      events: recentEvents,
+      totalSpendCentsOverride: totalSpendCents,
+    });
+
+    const targetedExperience = buildTailoredExperience({
+      products,
+      orders: allOrders,
+      carts: customerCarts,
+      wishlistProductIds: record.account.favourites || [],
+      priceAlerts,
+      supportTickets,
+      events: recentEvents,
+      coupons: Array.from(this.coupons.values()),
+      thirdPartyAds: Array.from(this.thirdPartyAds.values()),
+    });
+
+    return {
+      profile: {
+        ...safeProfile,
+        orderCount: allOrders.length,
+        totalSpendCents,
+      },
+      favouriteProducts,
+      priceAlerts,
+      currentOrders,
+      buyHistory,
+      allOrders,
+      purchasedItemsSummary: Array.from(itemMap.values()).sort(
+        (a, b) => b.totalSpentCents - a.totalSpentCents
+      ),
+      carts: {
+        activeCarts,
+        abandonedCarts,
+        recoveredCarts,
+      },
+      supportTickets,
+      recentEvents,
+      behaviorProfile,
+      targetedExperience,
+    };
+  }
+
+  getAdminThirdPartyAds(): ThirdPartyAdOffer[] {
+    return Array.from(this.thirdPartyAds.values()).sort((a, b) => (b.priority || 0) - (a.priority || 0));
+  }
+
+  saveThirdPartyAdOffer(
+    params: Partial<ThirdPartyAdOffer>,
+    actor: string
+  ): { success: boolean; statusCode?: number; offer?: ThirdPartyAdOffer; error?: string } {
+    const products = Array.from(this.products.values());
+    const validation = validateThirdPartyAdOffer(params, products);
+    if (!validation.valid) {
+      return { success: false, statusCode: 400, error: validation.reason || 'Invalid third-party ad offer' };
+    }
+
+    if (!isSafeHttpUrl(params.targetUrl)) {
+      return { success: false, statusCode: 400, error: 'Target URL must start with http:// or https://.' };
+    }
+
+    const existing = params.id ? this.thirdPartyAds.get(params.id) : undefined;
+    const now = new Date().toISOString();
+    const id = existing?.id || params.id?.trim() || `ad_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+    const cleanCategories = Array.isArray(params.targetCategories)
+      ? params.targetCategories.filter((c): c is string => typeof c === 'string' && c.trim() !== '')
+      : existing?.targetCategories || ['Laptops & Notebooks', 'Monitors & Displays'];
+
+    const offer: ThirdPartyAdOffer = {
+      id,
+      offerType: params.offerType!,
+      network: (params.network || existing?.network || 'Software Partner').trim(),
+      brandName: params.brandName!.trim(),
+      tagline: (params.tagline || existing?.tagline || (params.offerType === 'support' ? 'Technical Support Plan' : 'Software Solution')).trim(),
+      headline: params.headline!.trim(),
+      description: params.description!.trim(),
+      ctaText: (params.ctaText || existing?.ctaText || (params.offerType === 'support' ? 'Explore Support Plan' : 'Claim Software Deal')).trim(),
+      targetUrl: params.targetUrl!.trim(),
+      badgeText: (params.badgeText || existing?.badgeText || (params.offerType === 'support' ? 'IT Support' : 'Software License')).trim(),
+      accentGradient: params.accentGradient || existing?.accentGradient || (params.offerType === 'support' ? 'from-amber-950 via-neutral-900 to-black' : 'from-blue-950 via-neutral-900 to-black'),
+      accentBorder: params.accentBorder || existing?.accentBorder || 'border-blue-500/30',
+      categoryTag: (params.categoryTag || existing?.categoryTag || (params.offerType === 'support' ? 'Managed IT Support' : 'Software Utility')).trim(),
+      targetCategories: cleanCategories,
+      targetSignals: params.targetSignals || existing?.targetSignals || [],
+      priority: Number.isFinite(params.priority) ? Number(params.priority) : existing?.priority ?? 8,
+      commissionNote: params.commissionNote || existing?.commissionNote || 'Verified Software/Support Partner',
+      isActive: params.isActive ?? existing?.isActive ?? true,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    this.thirdPartyAds.set(id, offer);
+    this.recordAuditLog({
+      actor,
+      role: 'admin',
+      action: existing ? 'THIRD_PARTY_AD_UPDATED' : 'THIRD_PARTY_AD_CREATED',
+      targetType: 'PROMOTION',
+      targetId: id,
+      category: 'account_management',
+      severity: 'info',
+      details: `${existing ? 'Updated' : 'Created'} ${offer.offerType.toUpperCase()} partner ad "${offer.brandName}" targeted to [${offer.targetCategories.join(', ')}].`,
+    });
+
+    return { success: true, offer };
+  }
+
+  deleteThirdPartyAdOffer(id: string, actor: string): boolean {
+    const existing = this.thirdPartyAds.get(id);
+    if (!existing) return false;
+    this.thirdPartyAds.delete(id);
+    this.recordAuditLog({
+      actor,
+      role: 'admin',
+      action: 'THIRD_PARTY_AD_DELETED',
+      targetType: 'PROMOTION',
+      targetId: id,
+      category: 'account_management',
+      severity: 'warning',
+      details: `Removed third-party ${existing.offerType} ad offer "${existing.brandName}".`,
+    });
+    return true;
   }
 }
 

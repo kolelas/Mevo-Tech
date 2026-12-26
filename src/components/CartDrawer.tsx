@@ -2,8 +2,10 @@ import React, { useState } from 'react';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { formatZAR, calculateIncludedVAT } from '../utils/calculations';
-import { X, Trash2, ShoppingBag, ArrowRight, ShieldCheck, Tag, Mail, Bookmark, CheckCircle2 } from 'lucide-react';
+import { X, Trash2, ShoppingBag, ArrowRight, ShieldCheck, Tag, Mail, Bookmark, CheckCircle2, Sparkles } from 'lucide-react';
 import { PaymentGatewaysRow } from './PaymentAndSocialBadges';
+import { SponsoredAdCard } from './SponsoredAdCard';
+import { usePersonalization } from '../context/PersonalizationContext';
 
 interface CartDrawerProps {
   onProceedToCheckout: () => void;
@@ -11,6 +13,7 @@ interface CartDrawerProps {
 
 export const CartDrawer: React.FC<CartDrawerProps> = ({ onProceedToCheckout }) => {
   const { customer, isCustomerLoggedIn, openAuthModal } = useAuth();
+  const { experience } = usePersonalization();
   const {
     items,
     itemCount,
@@ -196,6 +199,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ onProceedToCheckout }) =
                 </div>
               ))
             )}
+
+            {/* Tailored Software & Technical Support Companion Widget */}
+            <div className="pt-2">
+              <SponsoredAdCard
+                placement="cart_drawer"
+                contextCategory={experience?.tendencies?.topCategories?.[0]?.category}
+                hideConfigTrigger={true}
+              />
+            </div>
           </div>
 
           {/* Footer & Checkout Action */}
@@ -268,9 +280,24 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ onProceedToCheckout }) =
                 {/* Active Promotional Campaign Suggestions */}
                 {activeCampaigns.length > 0 && (
                   <div className="mt-2.5 pt-2 border-t border-neutral-200/80">
-                    <span className="text-[10px] font-bold text-neutral-500 uppercase tracking-wider block mb-1">
-                      Active Promotional Campaigns:
-                    </span>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-[10px] font-bold text-neutral-500 uppercase tracking-wider">
+                        Active Promotional Campaigns:
+                      </span>
+                      {experience?.tailoredVoucher && !appliedCoupon && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCouponInput(experience.tailoredVoucher!.code);
+                            applyCoupon(experience.tailoredVoucher!.code);
+                          }}
+                          className="text-[10px] font-bold text-orange-700 hover:text-orange-800 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span>Best match: {experience.tailoredVoucher.code}</span>
+                        </button>
+                      )}
+                    </div>
                     <div className="flex flex-wrap gap-1.5">
                       {activeCampaigns.slice(0, 4).map((camp) => {
                         const isSelected = appliedCoupon?.code === camp.code;

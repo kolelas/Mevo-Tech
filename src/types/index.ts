@@ -390,4 +390,289 @@ export interface RecoveredCartResponse {
   hasStockChanges: boolean;
 }
 
+export type StaffRole = 'owner' | 'admin' | 'inventory_manager' | 'fulfilment_manager' | 'customer_support';
+
+export interface StaffMember {
+  id: string;
+  name: string;
+  email: string;
+  role: StaffRole;
+  status: 'active' | 'suspended';
+  department: string;
+  hasPassword: boolean;
+  lastLoginAt?: string;
+  createdAt: string;
+}
+
+export type SupportTicketStatus = 'open' | 'in_progress' | 'resolved' | 'closed';
+export type SupportTicketPriority = 'low' | 'medium' | 'high' | 'urgent';
+
+export interface SupportTicketReply {
+  id: string;
+  authorName: string;
+  authorRole: 'customer' | StaffRole;
+  message: string;
+  createdAt: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  reference: string;
+  customerName: string;
+  customerEmail: string;
+  orderReference?: string;
+  subject: string;
+  category: 'order_delivery' | 'warranty_rma' | 'payment_billing' | 'technical_pre_sales' | 'general';
+  priority: SupportTicketPriority;
+  status: SupportTicketStatus;
+  assignedToName?: string;
+  assignedToId?: string;
+  replies: SupportTicketReply[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminNotification {
+  id: string;
+  title: string;
+  description: string;
+  severity: ActivitySeverity;
+  targetSection: string;
+  createdAt: string;
+}
+
+export interface AdminOverviewSeriesPoint {
+  label: string;
+  salesCents: number;
+  ordersCount: number;
+}
+
+export interface AdminOverviewCategorySlice {
+  category: string;
+  revenueCents: number;
+  unitsSold: number;
+  sharePercent: number;
+}
+
+export interface AdminOverviewRecentCustomer {
+  id: string;
+  name: string;
+  email: string;
+  avatar?: string;
+  joinedAt: string;
+  orderCount: number;
+  status: CustomerAccountStatus;
+}
+
+export interface AdminOverviewActivityItem {
+  id: string;
+  timestamp: string;
+  user: string;
+  action: string;
+  details: string;
+  kind: 'order' | 'stock' | 'customer' | 'product' | 'browse' | 'security';
+  targetSection: string;
+  targetId?: string;
+}
+
+export interface AdminOverviewData {
+  timeframe: string;
+  dateRangeLabel: string;
+  kpis: {
+    totalSalesCents: number;
+    totalOrders: number;
+    pendingOrdersCount: number;
+    totalCustomers: number;
+    activeCustomersCount: number;
+    siteVisitorsCount: number;
+    conversionRatePercent: number;
+    abandonedCartsCount: number;
+    openTicketsCount: number;
+    lowStockCount: number;
+    salesDeltaLabel: string;
+    ordersDeltaLabel: string;
+    customersDeltaLabel: string;
+    visitorsDeltaLabel: string;
+    conversionDeltaLabel: string;
+  };
+  chartSeries: AdminOverviewSeriesPoint[];
+  salesByCategory: AdminOverviewCategorySlice[];
+  recentOrders: Order[];
+  topProducts: Array<{
+    id: string;
+    name: string;
+    category: string;
+    image: string;
+    unitsSold: number;
+    revenueCents: number;
+    sharePercent: number;
+  }>;
+  recentCustomers: AdminOverviewRecentCustomer[];
+  siteActivity: AdminOverviewActivityItem[];
+  systemHealth: {
+    scorePercent: number;
+    statusLabel: string;
+    databaseOnline: boolean;
+    paymentsActive: boolean;
+    apiResponsive: boolean;
+    uptimeSeconds: number;
+    activeReservationsCount: number;
+    lowStockSkuCount: number;
+    checkedAt: string;
+  };
+  notifications: AdminNotification[];
+}
+
+export interface AdminSecurityPosture {
+  passwordHashing: string;
+  authMode: 'env_passcode' | 'claimed_admin_password';
+  bootstrapLocked: boolean;
+  activeAdminSessions: number;
+  revokedSessionsCount: number;
+  blockedCustomersCount: number;
+  restrictedCustomersCount: number;
+  failedAuthEvents24h: number;
+  paymentTamperEvents24h: number;
+  rateLimiters: Array<{ name: string; window: string; maxRequests: number }>;
+  recentSecurityEvents: AuditLogEntry[];
+}
+
+export type ThirdPartyAdOfferType = 'software' | 'support';
+
+export interface ThirdPartyAdOffer {
+  id: string;
+  offerType: ThirdPartyAdOfferType;
+  network: string;
+  brandName: string;
+  tagline: string;
+  headline: string;
+  description: string;
+  ctaText: string;
+  targetUrl: string;
+  badgeText: string;
+  accentGradient: string;
+  accentBorder: string;
+  categoryTag: string;
+  targetCategories: string[]; // Store hardware categories whose shoppers are best matched to this software/support offer
+  targetSignals?: string[]; // Optional affinity tags e.g. ['high_spend', 'creator', 'backup', 'abandonment_risk']
+  priority: number;
+  commissionNote?: string;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface TargetedThirdPartyAd extends ThirdPartyAdOffer {
+  matchScore: number;
+  matchReason: string;
+  matchedCategories: string[];
+}
+
+export type CustomerBehaviorEventType =
+  | 'product_view'
+  | 'category_view'
+  | 'search'
+  | 'cart_add'
+  | 'wishlist_toggle'
+  | 'coupon_apply'
+  | 'ad_impression'
+  | 'ad_click';
+
+export interface CustomerBehaviorEvent {
+  id: string;
+  customerId?: string;
+  customerEmail?: string;
+  sessionId?: string;
+  type: CustomerBehaviorEventType;
+  productId?: string;
+  productName?: string;
+  category?: string;
+  brand?: string;
+  searchQuery?: string;
+  couponCode?: string;
+  adOfferId?: string;
+  timestamp: string;
+}
+
+export interface CategoryAffinity {
+  category: string;
+  score: number;
+  signals: string[];
+}
+
+export interface CustomerTendencyProfile {
+  personaLabel: string;
+  personaSummary: string;
+  spendTier: 'entry' | 'mainstream' | 'enthusiast' | 'enterprise';
+  couponSensitivity: 'low' | 'medium' | 'high';
+  abandonmentRisk: 'low' | 'medium' | 'high';
+  topCategories: CategoryAffinity[];
+  preferredBrands: string[];
+  recentSearches: string[];
+  viewedProductIds: string[];
+  engagementCounts: {
+    productViews: number;
+    categoryViews: number;
+    searches: number;
+    cartAdds: number;
+    wishlistToggles: number;
+    couponApplies: number;
+    adClicks: number;
+  };
+  totalLifetimeSpendCents: number;
+  activeCartValueCents: number;
+  abandonedCartValueCents: number;
+  lastActiveAt: string;
+}
+
+export interface TailoredExperiencePayload {
+  tendencies: CustomerTendencyProfile;
+  tailoredBanner: {
+    kicker: string;
+    title: string;
+    subtitle: string;
+    ctaText: string;
+    targetCategory?: string;
+    recommendedCouponCode?: string;
+    discountBadgeText?: string;
+  };
+  tailoredVoucher: CouponDiscount | null;
+  recommendedProductIds: string[];
+  recommendedReasons: Record<string, string>;
+  targetedThirdPartyAds: TargetedThirdPartyAd[];
+  generatedAt: string;
+}
+
+export interface PurchasedItemSummary {
+  productId: string;
+  sku: string;
+  name: string;
+  brand: string;
+  category: string;
+  unitsPurchased: number;
+  totalSpentCents: number;
+  lastPurchasedAt: string;
+}
+
+export interface AdminCustomerDossier {
+  profile: CustomerAccount;
+  favouriteProducts: Product[];
+  priceAlerts: PriceAlert[];
+  currentOrders: Order[];
+  buyHistory: Order[];
+  allOrders: Order[];
+  purchasedItemsSummary: PurchasedItemSummary[];
+  carts: {
+    activeCarts: AbandonedCart[];
+    abandonedCarts: AbandonedCart[];
+    recoveredCarts: AbandonedCart[];
+  };
+  supportTickets: SupportTicket[];
+  recentEvents: CustomerBehaviorEvent[];
+  behaviorProfile: CustomerTendencyProfile;
+  targetedExperience: TailoredExperiencePayload;
+}
+
+
+
 

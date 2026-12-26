@@ -16,6 +16,7 @@ import {
   ShoppingBag,
 } from 'lucide-react';
 import { CustomerAuthProvider } from '../types';
+import { SponsoredAdCard } from './SponsoredAdCard';
 
 interface AuthModalProps {
   onAuthSuccess?: () => void;
@@ -245,8 +246,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-neutral-900/60 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 animate-in fade-in">
-      <div className="relative bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden border border-neutral-200">
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-neutral-900/60 backdrop-blur-sm flex items-start md:items-center justify-center p-4 sm:p-6 animate-in fade-in">
+      <div className="relative bg-white rounded-2xl max-w-3xl w-full shadow-2xl overflow-hidden border border-neutral-200 my-auto">
         {/* Header Banner */}
         <div className="bg-gradient-to-r from-neutral-900 via-neutral-900 to-orange-950 p-6 text-white relative">
           <button
@@ -325,8 +326,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
           )}
         </div>
 
-        {/* Form Body */}
-        <div className="p-6">
+        {/* Form + Ad Widget Body */}
+        <div className="grid grid-cols-1 md:grid-cols-12 items-stretch">
+          <div className="p-6 md:col-span-7">
           {errorMessage && (
             <div className="mb-4 p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-start gap-2.5">
               <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -761,6 +763,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onAuthSuccess }) => {
               )}
             </>
           )}
+          </div>
+
+          <aside
+            aria-label="Sponsored partner promotion"
+            className="md:col-span-5 bg-neutral-50 border-t md:border-t-0 md:border-l border-neutral-200 p-5 flex flex-col justify-between gap-4"
+          >
+            <div className="space-y-3">
+              <div className="flex items-center justify-between text-[11px] text-neutral-500 font-semibold">
+                <span>Featured Partner Offer</span>
+                <span>Sponsored</span>
+              </div>
+              <SponsoredAdCard placement="login_page" />
+            </div>
+            <p className="text-[11px] text-neutral-500 leading-relaxed">
+              Sign in with your Mevo Tech account for faster checkout, live courier waybills, and exclusive member deals.
+            </p>
+          </aside>
         </div>
       </div>
     </div>

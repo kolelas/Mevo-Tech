@@ -16,11 +16,13 @@ async function startServer() {
   // Trust proxy for accurate rate-limiting behind cloud load balancers
   app.set('trust proxy', 1);
 
-  // Helmet HTTP Security Headers (HSTS, nosniff, X-Frame-Options, etc.)
+  // Helmet HTTP Security Headers (allow AI Studio cross-origin preview iframe & OAuth popups)
   app.use(
     helmet({
       contentSecurityPolicy: false,
+      xFrameOptions: false,
       crossOriginEmbedderPolicy: false,
+      crossOriginOpenerPolicy: false,
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     })
   );
@@ -84,6 +86,8 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV === 'production') {
+    app.use('/src/assets/images', express.static(path.resolve(__dirname, 'src', 'assets', 'images')));
+    app.use('/assets', express.static(path.resolve(__dirname, 'public', 'assets')));
     app.use(express.static(path.resolve(__dirname, 'dist')));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
