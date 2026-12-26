@@ -17,12 +17,34 @@ import {
   authRateLimiter,
   checkoutRateLimiter,
   emailFormRateLimiter,
+  isDevSimulationEnabled,
+  isProductionMode,
   revokeAdminToken,
   revokeOtherAdminSessions,
   sanitizeCustomerProfileUpdates,
   verifyAdminToken,
   verifyCustomerToken,
 } from './security';
+import {
+  adminReconcileSchema,
+  contactFormSchema,
+  createOrderSchema,
+  createPriceAlertSchema,
+  createReviewSchema,
+  customerLoginSchema,
+  customerRegisterSchema,
+  formatZodError,
+  initiatePaymentSchema,
+  newsletterSubscribeSchema,
+  orderLookupSchema,
+  simulateWebhookSchema,
+  socialLoginSchema,
+} from './validation';
+import {
+  isOrderAlreadyPaid,
+  verifyCurrencyMatch,
+  webhookIdempotency,
+} from './payment/idempotency';
 
 export interface AdminRequest extends Request {
   admin?: AdminJwtPayload;
@@ -77,7 +99,9 @@ function requireAdmin(allowedRoles?: StaffRole[]) {
 export const apiRouter = Router();
 
 /**
- * Extracts verified customer identity and browser cart session ID from request headers/JWT.
+ * Extracts verified customer identity from signed Bearer JWT ONLY.
+ * Unsigned client headers (x-customer-id, x-customer-email) are intentionally NOT trusted for identity/auth.
+ * x-cart-session-id is retained strictly for anonymous shopping-cart correlation.
  */
 function getRequesterContext(req: Request): {
   authenticatedCustomerId?: string;
@@ -97,20 +121,6 @@ function getRequesterContext(req: Request): {
     }
   }
 
-  if (!authenticatedCustomerId) {
-    const headerCustId = req.headers['x-customer-id'] as string | undefined;
-    if (headerCustId && headerCustId.trim() !== '') {
-      authenticatedCustomerId = headerCustId.trim();
-    }
-  }
-
-  if (!authenticatedEmail) {
-    const headerEmail = req.headers['x-customer-email'] as string | undefined;
-    if (headerEmail && headerEmail.trim() !== '') {
-      authenticatedEmail = headerEmail.trim().toLowerCase();
-    }
-  }
-
   const rawSession =
     (req.headers['x-cart-session-id'] as string | undefined) ||
     (req.query.sessionId as string | undefined) ||
@@ -123,9 +133,22 @@ function getRequesterContext(req: Request): {
   };
 }
 
+function getOptionalAdminFromBearer(req: Request): AdminJwtPayload | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const decoded = verifyAdminToken(authHeader.substring(7).trim());
+  if (!decoded) return null;
+  const staffMember = db.getStaffMembers().find((s) => s.id === decoded.staffId);
+  if (staffMember && staffMember.status === 'suspended') {
+    revokeAdminToken(decoded.jti);
+    return null;
+  }
+  return decoded;
+}
+
 /**
- * Principle 5: Check who owns it before update or delete.
- * Verifies that the caller owns the targeted customer resource.
+ * Principle 5: Check who owns it before read, update, or delete.
+ * Verifies that the signed Bearer JWT matches the targeted customer resource.
  */
 function verifyCustomerOwnership(req: Request, targetCustomerId?: string, targetEmail?: string): boolean {
   const ctx = getRequesterContext(req);
@@ -141,6 +164,8 @@ function verifyCustomerOwnership(req: Request, targetCustomerId?: string, target
   }
   return false;
 }
+
+const VALID_PAYMENT_PROVIDERS = new Set<PaymentProvider>(['payfast', 'paystack', 'ozow', 'payflex', 'crypto']);
 
 
 // ---- Public Products & Catalogue ----
@@ -460,17 +485,19 @@ apiRouter.post('/checkout/reserve', checkoutRateLimiter, (req: Request, res: Res
 
 apiRouter.post('/checkout/create-order', checkoutRateLimiter, (req: Request, res: Response) => {
   try {
-    const { items, shippingAddress, shippingMethodId, paymentMethod, discountCode, sessionId, customerId } = req.body;
-
-    if (!Array.isArray(items) || items.length === 0 || !shippingAddress || !paymentMethod) {
-      return res.status(400).json({ success: false, error: 'Missing required order fields' });
+    const parsed = createOrderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const { items, shippingAddress, shippingMethodId, paymentMethod, discountCode, sessionId } = parsed.data;
 
-    // STRICT COMMERCIAL POLICY: No logged out purchase allowed!
+    // Derive customer identity strictly from verified Bearer JWT (never trust req.body.customerId)
+    const ctx = getRequesterContext(req);
+    const customerId = ctx.authenticatedCustomerId;
     if (!customerId) {
       return res.status(401).json({
         success: false,
-        error: 'Authentication required: No purchase may be completed while logged out. Please sign in or create an account to proceed.',
+        error: 'Authentication required: Please sign in with a verified session to place an order.',
       });
     }
 
@@ -631,29 +658,45 @@ apiRouter.post('/checkout/create-order', checkoutRateLimiter, (req: Request, res
 
 // ---- Payments Gateway Initiation & Webhooks ----
 
-apiRouter.post('/payments/initiate', async (req: Request, res: Response) => {
+apiRouter.post('/payments/initiate', checkoutRateLimiter, async (req: Request, res: Response) => {
   try {
-    const { orderReference, providerId } = req.body;
+    const parsed = initiatePaymentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+    }
+    const { orderReference, providerId } = parsed.data;
     const order = db.getOrderByReference(orderReference);
 
     if (!order) {
       return res.status(404).json({ success: false, error: 'Order not found' });
     }
 
-    if (order.status !== 'PENDING_PAYMENT' && order.status !== 'PAYMENT_FAILED') {
+    const admin = getOptionalAdminFromBearer(req);
+    const ctx = getRequesterContext(req);
+    if (!admin && !ctx.authenticatedCustomerId) {
+      return res.status(401).json({ success: false, error: 'Authentication required to initiate payment.' });
+    }
+    if (!admin && !verifyCustomerOwnership(req, order.customerId, order.customerEmail)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access denied: You can only initiate payment for your own order.',
+      });
+    }
+
+    if (order.status !== 'PENDING_PAYMENT' && order.status !== 'PAYMENT_FAILED' && order.status !== 'PAYMENT_CANCELLED') {
       return res.status(400).json({
         success: false,
         error: `Cannot initiate payment for order in status: ${order.status}`,
       });
     }
 
-    const provider = getPaymentProvider(providerId as PaymentProvider);
+    const provider = getPaymentProvider(providerId);
     const appUrl = process.env.APP_URL || 'http://localhost:3000';
 
     const paymentAttempt: PaymentAttempt = {
       id: `att_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       orderReference: order.reference,
-      provider: providerId as PaymentProvider,
+      provider: providerId,
       amountCents: order.totalCents,
       currency: 'ZAR',
       status: 'INITIATED',
@@ -666,10 +709,16 @@ apiRouter.post('/payments/initiate', async (req: Request, res: Response) => {
     const result = await provider.initiatePayment({
       order,
       paymentAttempt,
-      returnUrl: `${appUrl}/orders/${order.reference}?payment=success`,
+      returnUrl: `${appUrl}/orders/${order.reference}?payment=return`,
       cancelUrl: `${appUrl}/orders/${order.reference}?payment=cancelled`,
       notifyUrl: `${appUrl}/api/payments/${providerId}/webhook`,
     });
+
+    if (!result.success) {
+      paymentAttempt.status = 'FAILED';
+      paymentAttempt.updatedAt = new Date().toISOString();
+      return res.status(503).json(result);
+    }
 
     res.json(result);
   } catch (error: any) {
@@ -681,11 +730,16 @@ apiRouter.post('/payments/initiate', async (req: Request, res: Response) => {
 apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response) => {
   try {
     const providerId = req.params.provider as PaymentProvider;
+    if (!VALID_PAYMENT_PROVIDERS.has(providerId)) {
+      return res.status(400).json({ success: false, error: 'Unsupported payment provider.' });
+    }
+
     const provider = getPaymentProvider(providerId);
+    const rawBody = (req as Request & { rawBody?: string }).rawBody;
 
     const verification = await provider.verifyWebhook(
       req.headers as Record<string, string>,
-      req.body
+      rawBody ?? req.body
     );
 
     if (!verification.isValid || !verification.signatureVerified) {
@@ -697,17 +751,49 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
         targetId: providerId,
         category: 'payment_failure',
         severity: 'critical',
-        details: `Security alert: Invalid webhook signature or untrusted payload received for provider ${providerId}`,
+        details: `Rejected webhook for ${providerId}: ${verification.error || 'Invalid signature or untrusted payload.'}`,
       });
       return res.status(400).json({
         success: false,
-        error: 'Invalid signature or untrusted payload',
+        error: verification.error || 'Invalid signature or untrusted payload',
       });
     }
 
     const order = db.getOrderByReference(verification.orderReference);
     if (!order) {
       return res.status(404).json({ success: false, error: 'Order not found' });
+    }
+
+    // Webhook idempotency check (prevent duplicate replay processing)
+    const idempotencyKey = webhookIdempotency.buildKey({
+      provider: providerId,
+      providerTransactionId: verification.providerTransactionId,
+      status: verification.status,
+      orderReference: order.reference,
+    });
+    if (webhookIdempotency.hasProcessed(idempotencyKey)) {
+      return res.status(200).json({ success: true, duplicate: true, message: 'Duplicate webhook acknowledged.' });
+    }
+
+    // Verify currency match before accepting payment confirmation
+    if (!verifyCurrencyMatch(order.currency, verification.currency)) {
+      db.recordAuditLog({
+        actor: `${providerId.toUpperCase()} Webhook`,
+        role: 'system',
+        action: 'PAYMENT_CURRENCY_MISMATCH',
+        targetType: 'PAYMENT',
+        targetId: order.reference,
+        category: 'payment_failure',
+        severity: 'critical',
+        details: `Currency mismatch for ${order.reference}! Expected ${order.currency}, received ${verification.currency}`,
+      });
+      db.updateOrderStatus(
+        order.reference,
+        'FULFILMENT_ON_HOLD',
+        `Payment currency mismatch! Expected ${order.currency}, received ${verification.currency}. Txn ${verification.providerTransactionId}`,
+        `${providerId.toUpperCase()} Webhook`
+      );
+      return res.status(400).json({ success: false, error: 'Payment currency mismatch' });
     }
 
     // Verify amount match in integer cents
@@ -737,14 +823,53 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
         return res.status(400).json({ success: false, error: 'Payment amount mismatch' });
       }
 
-      // Transition order to PAID and convert inventory reservations to permanent sales
-      db.updateOrderStatus(
+      if (isOrderAlreadyPaid(order)) {
+        webhookIdempotency.markProcessed(idempotencyKey);
+        return res.status(200).json({
+          success: true,
+          duplicate: true,
+          message: 'Order payment was already verified.',
+        });
+      }
+
+      const now = new Date().toISOString();
+      db.addPaymentAttempt(order.reference, {
+        id: `att_wh_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        orderReference: order.reference,
+        provider: providerId,
+        amountCents: verification.amountCents,
+        currency: 'ZAR',
+        status: 'SUCCESSFUL',
+        providerTransactionId: verification.providerTransactionId,
+        rawPayload: verification.rawPayload,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const transition = db.updateOrderStatus(
         order.reference,
         'PAID',
         `Payment verified via ${provider.name}. Gateway Trans ID: ${verification.providerTransactionId}`,
         `${providerId.toUpperCase()} Webhook`
       );
+      if (!transition.success) {
+        return res.status(409).json({ success: false, error: transition.error });
+      }
+      webhookIdempotency.markProcessed(idempotencyKey);
     } else if (verification.status === 'FAILED') {
+      const now = new Date().toISOString();
+      db.addPaymentAttempt(order.reference, {
+        id: `att_wh_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        orderReference: order.reference,
+        provider: providerId,
+        amountCents: verification.amountCents || order.totalCents,
+        currency: 'ZAR',
+        status: 'FAILED',
+        providerTransactionId: verification.providerTransactionId,
+        rawPayload: verification.rawPayload,
+        createdAt: now,
+        updatedAt: now,
+      });
       db.recordAuditLog({
         actor: `${providerId.toUpperCase()} Gateway`,
         role: 'system',
@@ -755,19 +880,25 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
         severity: 'warning',
         details: `Payment attempt failed on ${provider.name} for order ${order.reference}. Transaction ID: ${verification.providerTransactionId || 'N/A'}`,
       });
-      db.updateOrderStatus(
-        order.reference,
-        'PAYMENT_FAILED',
-        `Payment attempt failed on ${provider.name}. Transaction ID: ${verification.providerTransactionId}`,
-        `${providerId.toUpperCase()} Webhook`
-      );
+      if (!isOrderAlreadyPaid(order)) {
+        db.updateOrderStatus(
+          order.reference,
+          'PAYMENT_FAILED',
+          `Payment attempt failed on ${provider.name}. Transaction ID: ${verification.providerTransactionId}`,
+          `${providerId.toUpperCase()} Webhook`
+        );
+      }
+      webhookIdempotency.markProcessed(idempotencyKey);
     } else if (verification.status === 'CANCELLED') {
-      db.updateOrderStatus(
-        order.reference,
-        'PAYMENT_CANCELLED',
-        `Customer cancelled payment on ${provider.name}`,
-        `${providerId.toUpperCase()} Webhook`
-      );
+      if (!isOrderAlreadyPaid(order)) {
+        db.updateOrderStatus(
+          order.reference,
+          'PAYMENT_CANCELLED',
+          `Customer cancelled payment on ${provider.name}`,
+          `${providerId.toUpperCase()} Webhook`
+        );
+      }
+      webhookIdempotency.markProcessed(idempotencyKey);
     }
 
     res.json({ success: true, message: 'Webhook processed successfully' });
@@ -776,13 +907,33 @@ apiRouter.post('/payments/:provider/webhook', async (req: Request, res: Response
   }
 });
 
-// Developer sandbox simulated webhook for instant verification in dev
+// Developer sandbox simulated webhook — STRICTLY DISABLED in production
 apiRouter.post('/payments/simulate-webhook', async (req: Request, res: Response) => {
   try {
-    const { orderReference, outcome, provider } = req.body;
+    if (!isDevSimulationEnabled()) {
+      return res.status(403).json({
+        success: false,
+        error: 'Sandbox payment simulation is disabled in production.',
+      });
+    }
+
+    const parsed = simulateWebhookSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+    }
+    const { orderReference, outcome, provider } = parsed.data;
     const order = db.getOrderByReference(orderReference);
     if (!order) {
       return res.status(404).json({ success: false, error: 'Order not found' });
+    }
+
+    const admin = getOptionalAdminFromBearer(req);
+    const ctx = getRequesterContext(req);
+    if (!admin && !ctx.authenticatedCustomerId) {
+      return res.status(401).json({ success: false, error: 'Authentication required for sandbox simulation.' });
+    }
+    if (!admin && !verifyCustomerOwnership(req, order.customerId, order.customerEmail)) {
+      return res.status(403).json({ success: false, error: 'Access denied: Order ownership mismatch.' });
     }
 
     const providerName = provider || order.paymentMethod;
@@ -791,7 +942,7 @@ apiRouter.post('/payments/simulate-webhook', async (req: Request, res: Response)
       db.updateOrderStatus(
         order.reference,
         'PAID',
-        `Sandbox payment completed successfully via ${providerName.toUpperCase()}. Stock decremented permanently.`,
+        `[SANDBOX SIMULATED] Payment marked complete via ${providerName.toUpperCase()} (non-production preview only).`,
         'Sandbox Payment Simulator'
       );
     } else if (outcome === 'FAIL') {
@@ -803,24 +954,24 @@ apiRouter.post('/payments/simulate-webhook', async (req: Request, res: Response)
         targetId: order.reference,
         category: 'payment_failure',
         severity: 'warning',
-        details: `Simulated payment failure (card decline / 3D Secure timeout) for order ${order.reference} via ${providerName.toUpperCase()}`,
+        details: `[SANDBOX SIMULATED] Payment failure for order ${order.reference} via ${providerName.toUpperCase()}`,
       });
       db.updateOrderStatus(
         order.reference,
         'PAYMENT_FAILED',
-        `Sandbox simulated payment failure via ${providerName.toUpperCase()}.`,
+        `[SANDBOX SIMULATED] Payment failure via ${providerName.toUpperCase()}.`,
         'Sandbox Payment Simulator'
       );
     } else if (outcome === 'CANCEL') {
       db.updateOrderStatus(
         order.reference,
         'PAYMENT_CANCELLED',
-        `Sandbox user payment cancelled.`,
+        `[SANDBOX SIMULATED] Customer cancelled payment.`,
         'Sandbox Payment Simulator'
       );
     }
 
-    res.json({ success: true, order: db.getOrderByReference(orderReference) });
+    res.json({ success: true, simulated: true, order: db.getOrderByReference(orderReference) });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -834,6 +985,22 @@ apiRouter.get('/orders/:reference', (req: Request, res: Response) => {
     if (!order) {
       return res.status(404).json({ success: false, error: 'Order not found' });
     }
+
+    const admin = getOptionalAdminFromBearer(req);
+    const ctx = getRequesterContext(req);
+    if (!admin && !ctx.authenticatedCustomerId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required. Use order lookup with your email address or sign in.',
+      });
+    }
+    if (!admin && !verifyCustomerOwnership(req, order.customerId, order.customerEmail)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access denied: You can only view your own orders.',
+      });
+    }
+
     res.json({ success: true, order });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
@@ -842,10 +1009,11 @@ apiRouter.get('/orders/:reference', (req: Request, res: Response) => {
 
 apiRouter.post('/orders/lookup', emailFormRateLimiter, (req: Request, res: Response) => {
   try {
-    const { reference, email } = req.body;
-    if (!reference || !email) {
-      return res.status(400).json({ success: false, error: 'Reference and email are required' });
+    const parsed = orderLookupSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const { reference, email } = parsed.data;
 
     const order = db.getOrderByReference(reference.trim().toUpperCase());
     if (!order || order.customerEmail.toLowerCase() !== email.trim().toLowerCase()) {
@@ -1009,10 +1177,11 @@ apiRouter.get('/personalization/experience', apiRateLimiter, (req: Request, res:
 
 apiRouter.post('/customer/register', authRateLimiter, (req: Request, res: Response) => {
   try {
-    const { name, email, password, phone, address } = req.body;
-    if (!name || !email || !password) {
-      return res.status(400).json({ success: false, error: 'Full name, email, and password are required' });
+    const parsed = customerRegisterSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const { name, email, password, phone, address } = parsed.data;
 
     const result = db.registerCustomer({ name, email, password, phone, address });
     if (!result.success) {
@@ -1032,7 +1201,7 @@ apiRouter.post('/customer/verify-email', authRateLimiter, (req: Request, res: Re
       return res.status(400).json({ success: false, error: 'Email and 6-digit confirmation code are required' });
     }
 
-    const result = db.verifyCustomerEmail(email, code);
+    const result = db.verifyCustomerEmail(String(email), String(code));
     if (!result.success) {
       return res.status(400).json(result);
     }
@@ -1050,7 +1219,7 @@ apiRouter.post('/customer/resend-code', emailFormRateLimiter, (req: Request, res
       return res.status(400).json({ success: false, error: 'Email address is required' });
     }
 
-    const result = db.resendVerificationCode(email);
+    const result = db.resendVerificationCode(String(email));
     if (!result.success) {
       return res.status(400).json(result);
     }
@@ -1063,10 +1232,11 @@ apiRouter.post('/customer/resend-code', emailFormRateLimiter, (req: Request, res
 
 apiRouter.post('/customer/login', authRateLimiter, (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ success: false, error: 'Email and password are required' });
+    const parsed = customerLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const { email, password } = parsed.data;
 
     const result = db.authenticateCustomer(email, password);
     if (!result.success) {
@@ -1082,13 +1252,19 @@ apiRouter.post('/customer/login', authRateLimiter, (req: Request, res: Response)
 // Social Login / Registration (Google & Facebook SSO)
 apiRouter.post('/customer/social-login', authRateLimiter, (req: Request, res: Response) => {
   try {
-    const { provider, email, name, avatar, phone } = req.body;
-    if (!provider || !email) {
-      return res.status(400).json({ success: false, error: 'Provider and email are required for social login' });
+    const parsed = socialLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const { provider, email, name, avatar, phone } = parsed.data;
 
-    if (provider !== 'google' && provider !== 'facebook') {
-      return res.status(400).json({ success: false, error: 'Provider must be google or facebook' });
+    // Never trust unverified client-supplied email/provider assertions in production
+    if (isProductionMode()) {
+      return res.status(403).json({
+        success: false,
+        error:
+          'Direct unverified social-login claims are disabled in production. Sign in with email/password or a server-verified OAuth ID token.',
+      });
     }
 
     const result = db.socialLoginCustomer({
@@ -1111,28 +1287,15 @@ apiRouter.post('/customer/social-login', authRateLimiter, (req: Request, res: Re
 
 apiRouter.get('/customer/me', (req: Request, res: Response) => {
   try {
-    let customer: any;
-    const authHeader = req.headers.authorization;
-
-    // 1. Check cryptographically signed JWT token if present
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const decoded = verifyCustomerToken(authHeader.substring(7));
-      if (decoded?.customerId) {
-        customer = db.getCustomerById(decoded.customerId);
-      }
+    const ctx = getRequesterContext(req);
+    if (!ctx.authenticatedCustomerId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required: Please sign in with a valid customer session.',
+      });
     }
 
-    // 2. Fallback to session headers or query parameters
-    if (!customer) {
-      const customerId = (req.headers['x-customer-id'] as string) || (req.query.customerId as string);
-      const email = (req.headers['x-customer-email'] as string) || (req.query.email as string);
-      if (customerId) {
-        customer = db.getCustomerById(customerId);
-      } else if (email) {
-        customer = db.getCustomerByEmail(email);
-      }
-    }
-
+    const customer = db.getCustomerById(ctx.authenticatedCustomerId);
     if (!customer) {
       return res.status(404).json({ success: false, error: 'Customer account not found' });
     }
@@ -1146,20 +1309,20 @@ apiRouter.get('/customer/me', (req: Request, res: Response) => {
 // POPIA Section 14 Customer Data Portability Export
 apiRouter.get('/customer/export-data', (req: Request, res: Response) => {
   try {
-    const customerId = (req.query.customerId as string) || (req.headers['x-customer-id'] as string);
-    if (!customerId) {
-      return res.status(400).json({ success: false, error: 'customerId required for POPIA export' });
+    const ctx = getRequesterContext(req);
+    if (!ctx.authenticatedCustomerId) {
+      return res.status(401).json({ success: false, error: 'Authentication required for POPIA data export.' });
     }
 
-    // Principle 5: Check who owns it before export / update / delete
-    if (!verifyCustomerOwnership(req, customerId)) {
+    const requestedCustomerId = (req.query.customerId as string) || ctx.authenticatedCustomerId;
+    if (!verifyCustomerOwnership(req, requestedCustomerId)) {
       return res.status(403).json({
         success: false,
         error: 'Access denied: You can only export data for your own account (Ownership check enforced).',
       });
     }
 
-    const exportResult = db.exportCustomerData(customerId);
+    const exportResult = db.exportCustomerData(requestedCustomerId);
     if (!exportResult.success) {
       return res.status(404).json(exportResult);
     }
@@ -1173,23 +1336,28 @@ apiRouter.get('/customer/export-data', (req: Request, res: Response) => {
 // POPIA Section 14 Right to be Forgotten (Account Deletion & Data Purge)
 apiRouter.post('/customer/delete-account', (req: Request, res: Response) => {
   try {
-    const { customerId, confirmation } = req.body;
-    if (!customerId || confirmation !== 'PERMANENTLY_DELETE') {
+    const ctx = getRequesterContext(req);
+    if (!ctx.authenticatedCustomerId) {
+      return res.status(401).json({ success: false, error: 'Authentication required to delete your account.' });
+    }
+
+    const { customerId, confirmation } = req.body || {};
+    const targetCustomerId = customerId || ctx.authenticatedCustomerId;
+    if (confirmation !== 'PERMANENTLY_DELETE') {
       return res.status(400).json({
         success: false,
-        error: 'Confirmation string "PERMANENTLY_DELETE" and customerId required to purge account',
+        error: 'Confirmation string "PERMANENTLY_DELETE" required to purge account',
       });
     }
 
-    // Principle 5: Check who owns it before update or delete
-    if (!verifyCustomerOwnership(req, customerId)) {
+    if (!verifyCustomerOwnership(req, targetCustomerId)) {
       return res.status(403).json({
         success: false,
         error: 'Access denied: You can only delete your own customer account (Ownership check enforced).',
       });
     }
 
-    const deleteResult = db.deleteCustomerAccount(customerId);
+    const deleteResult = db.deleteCustomerAccount(targetCustomerId);
     if (!deleteResult.success) {
       return res.status(404).json(deleteResult);
     }
@@ -1202,23 +1370,26 @@ apiRouter.post('/customer/delete-account', (req: Request, res: Response) => {
 
 apiRouter.put('/customer/profile', (req: Request, res: Response) => {
   try {
-    const { customerId, updates } = req.body;
-    if (!customerId || !updates) {
-      return res.status(400).json({ success: false, error: 'customerId and updates are required' });
+    const ctx = getRequesterContext(req);
+    if (!ctx.authenticatedCustomerId) {
+      return res.status(401).json({ success: false, error: 'Authentication required to update profile.' });
     }
 
-    // Principle 5: Check who owns it before update or delete
-    if (!verifyCustomerOwnership(req, customerId)) {
+    const { customerId, updates } = req.body || {};
+    const targetCustomerId = customerId || ctx.authenticatedCustomerId;
+    if (!updates || typeof updates !== 'object') {
+      return res.status(400).json({ success: false, error: 'updates payload is required' });
+    }
+
+    if (!verifyCustomerOwnership(req, targetCustomerId)) {
       return res.status(403).json({
         success: false,
         error: 'Access denied: You can only update your own customer profile (Ownership check enforced).',
       });
     }
 
-    // Principle 2: Never trust role or isPro from the browser - sanitize payload
     const safeUpdates = sanitizeCustomerProfileUpdates(updates);
-
-    const result = db.updateCustomerProfile(customerId, safeUpdates);
+    const result = db.updateCustomerProfile(targetCustomerId, safeUpdates);
     res.json(result);
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
@@ -1227,37 +1398,41 @@ apiRouter.put('/customer/profile', (req: Request, res: Response) => {
 
 apiRouter.post('/customer/favourites/toggle', (req: Request, res: Response) => {
   try {
-    const { customerId, productId } = req.body;
-    if (!customerId || !productId) {
-      return res.status(400).json({ success: false, error: 'customerId and productId are required' });
+    const ctx = getRequesterContext(req);
+    if (!ctx.authenticatedCustomerId) {
+      return res.status(401).json({ success: false, error: 'Authentication required to update favourites.' });
     }
 
-    // Principle 5: Check who owns it before update or delete
-    if (!verifyCustomerOwnership(req, customerId)) {
+    const { customerId, productId } = req.body || {};
+    const targetCustomerId = customerId || ctx.authenticatedCustomerId;
+    if (!productId || typeof productId !== 'string') {
+      return res.status(400).json({ success: false, error: 'productId is required' });
+    }
+
+    if (!verifyCustomerOwnership(req, targetCustomerId)) {
       return res.status(403).json({
         success: false,
         error: 'Access denied: You can only modify your own favourites list (Ownership check enforced).',
       });
     }
 
-    const favourites = db.toggleCustomerFavourite(customerId, productId);
+    const favourites = db.toggleCustomerFavourite(targetCustomerId, productId);
     res.json({ success: true, favourites });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
 
-
 apiRouter.get('/customer/orders', (req: Request, res: Response) => {
   try {
-    const email = (req.query.email as string) || (req.headers['x-customer-email'] as string);
-    const customerId = (req.query.customerId as string) || (req.headers['x-customer-id'] as string);
-
-    if (!email && !customerId) {
-      return res.status(400).json({ success: false, error: 'Email or customerId required to query orders' });
+    const ctx = getRequesterContext(req);
+    if (!ctx.authenticatedCustomerId) {
+      return res.status(401).json({ success: false, error: 'Authentication required to view customer orders.' });
     }
 
-    // Principle 5: Check who owns it before read or update
+    const email = req.query.email as string | undefined;
+    const customerId = (req.query.customerId as string | undefined) || ctx.authenticatedCustomerId;
+
     if (!verifyCustomerOwnership(req, customerId, email)) {
       return res.status(403).json({
         success: false,
@@ -1265,7 +1440,7 @@ apiRouter.get('/customer/orders', (req: Request, res: Response) => {
       });
     }
 
-    const orders = db.getCustomerOrders(customerId || email);
+    const orders = db.getCustomerOrders(ctx.authenticatedCustomerId);
     res.json({ success: true, count: orders.length, orders });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
@@ -1292,21 +1467,26 @@ apiRouter.get('/products/:id/reviews', (req: Request, res: Response) => {
   }
 });
 
-apiRouter.post('/products/:id/reviews', (req: Request, res: Response) => {
+apiRouter.post('/products/:id/reviews', apiRateLimiter, (req: Request, res: Response) => {
   try {
-    const { authorName, rating, title, comment, userId, customerEmail } = req.body;
-    if (!authorName || !rating || !title || !comment) {
-      return res.status(400).json({ success: false, error: 'Author name, rating (1-5), title, and comment are required' });
+    const parsed = createReviewSchema.safeParse({
+      ...req.body,
+      rating: Number(req.body?.rating),
+    });
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const ctx = getRequesterContext(req);
+    const { authorName, rating, title, comment } = parsed.data;
 
     const result = db.addReview({
       productId: req.params.id,
-      userId,
+      userId: ctx.authenticatedCustomerId,
       authorName,
-      rating: Number(rating),
+      rating,
       title,
       comment,
-      customerEmail,
+      customerEmail: ctx.authenticatedEmail,
     });
 
     res.json(result);
@@ -1320,18 +1500,25 @@ apiRouter.post('/products/:id/reviews', (req: Request, res: Response) => {
 apiRouter.post('/products/:productId/price-alerts', emailFormRateLimiter, (req: Request, res: Response) => {
   try {
     const { productId } = req.params;
-    const { email, targetType = 'any', customTargetPriceCents, customerId } = req.body;
-
-    if (!email) {
-      return res.status(400).json({ success: false, error: 'Valid email address is required.' });
+    const parsed = createPriceAlertSchema.safeParse({
+      ...req.body,
+      customTargetPriceCents:
+        req.body?.customTargetPriceCents !== undefined && req.body?.customTargetPriceCents !== ''
+          ? Number(req.body.customTargetPriceCents)
+          : undefined,
+    });
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const ctx = getRequesterContext(req);
+    const { email, targetType, customTargetPriceCents } = parsed.data;
 
     const result = db.createPriceAlert({
       productId,
       email,
       targetType,
-      customTargetPriceCents: customTargetPriceCents ? Number(customTargetPriceCents) : undefined,
-      customerId,
+      customTargetPriceCents,
+      customerId: ctx.authenticatedCustomerId,
     });
 
     res.json(result);
@@ -1342,40 +1529,55 @@ apiRouter.post('/products/:productId/price-alerts', emailFormRateLimiter, (req: 
 
 apiRouter.get('/price-alerts', (req: Request, res: Response) => {
   try {
-    const email = req.query.email as string | undefined;
-    if (email) {
-      const alerts = db.getPriceAlertsByEmail(email);
+    const admin = getOptionalAdminFromBearer(req);
+    const ctx = getRequesterContext(req);
+
+    if (admin) {
+      const email = req.query.email as string | undefined;
+      const alerts = email ? db.getPriceAlertsByEmail(email) : db.getAllPriceAlerts();
       return res.json({ success: true, count: alerts.length, alerts });
     }
 
-    const alerts = db.getAllPriceAlerts();
+    if (!ctx.authenticatedCustomerId || !ctx.authenticatedEmail) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required to view price alerts.',
+      });
+    }
+
+    const alerts = db.getPriceAlertsByEmail(ctx.authenticatedEmail);
     res.json({ success: true, count: alerts.length, alerts });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
 
-// Principle 5: Check who owns it before update or delete
+// Principle 5: Strict JWT ownership check before delete (never accept raw ?email= bypass)
 apiRouter.delete('/price-alerts/:id', (req: Request, res: Response) => {
   try {
-    const email = req.query.email as string | undefined;
-    const alert = db.getAllPriceAlerts().find((a) => a.id === req.params.id);
+    const admin = getOptionalAdminFromBearer(req);
+    const ctx = getRequesterContext(req);
 
+    if (!admin && !ctx.authenticatedCustomerId) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required to cancel price alerts.',
+      });
+    }
+
+    const alert = db.getAllPriceAlerts().find((a) => a.id === req.params.id);
     if (!alert) {
       return res.status(404).json({ success: false, error: 'Price alert not found' });
     }
 
-    // Verify ownership: requesting email matches alert email or admin authorized
-    if (!verifyCustomerOwnership(req, alert.customerId, alert.email)) {
-      if (!email || email.trim().toLowerCase() !== alert.email.toLowerCase()) {
-        return res.status(403).json({
-          success: false,
-          error: 'Access denied: You can only delete price alerts created by your email (Ownership check enforced).',
-        });
-      }
+    if (!admin && !verifyCustomerOwnership(req, alert.customerId, alert.email)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access denied: You can only delete your own price alerts (Ownership check enforced).',
+      });
     }
 
-    const success = db.cancelPriceAlert(req.params.id, email || alert.email);
+    const success = db.cancelPriceAlert(req.params.id, alert.email);
     if (!success) {
       return res.status(404).json({ success: false, error: 'Alert not found or unauthorized' });
     }
@@ -1388,20 +1590,21 @@ apiRouter.delete('/price-alerts/:id', (req: Request, res: Response) => {
 // Principle 4: Rate-limit every form that sends email (Newsletter & Contact Form)
 apiRouter.post('/newsletter/subscribe', emailFormRateLimiter, (req: Request, res: Response) => {
   try {
-    const { email } = req.body;
-    if (!email || !email.includes('@')) {
-      return res.status(400).json({ success: false, error: 'A valid email address is required.' });
+    const parsed = newsletterSubscribeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const cleanEmail = parsed.data.email.toLowerCase();
 
     db.recordAuditLog({
-      actor: email.trim().toLowerCase(),
+      actor: cleanEmail,
       role: 'guest',
       action: 'NEWSLETTER_SUBSCRIBE',
       targetType: 'MARKETING',
-      targetId: email.trim().toLowerCase(),
+      targetId: cleanEmail,
       category: 'system',
       severity: 'info',
-      details: `Newsletter subscription confirmed for ${email.trim().toLowerCase()}`,
+      details: `Newsletter subscription confirmed for ${cleanEmail}`,
     });
 
     res.json({ success: true, message: 'Subscribed to VIP Tech alerts successfully.' });
@@ -1412,23 +1615,24 @@ apiRouter.post('/newsletter/subscribe', emailFormRateLimiter, (req: Request, res
 
 apiRouter.post('/contact/send', emailFormRateLimiter, (req: Request, res: Response) => {
   try {
-    const { name, email, subject, message, orderReference } = req.body;
-    if (!name || !email || !message) {
-      return res.status(400).json({ success: false, error: 'Name, email, and message are required.' });
+    const parsed = contactFormSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
     }
+    const { name, email, subject, message, orderReference } = parsed.data;
 
     const ticket = db.createSupportTicket({
-      customerName: String(name),
-      customerEmail: String(email),
-      subject: String(subject || 'General Storefront Inquiry'),
-      message: String(message),
+      customerName: name,
+      customerEmail: email,
+      subject: subject || 'General Storefront Inquiry',
+      message,
       category: orderReference ? 'order_delivery' : 'general',
       priority: 'medium',
-      orderReference: orderReference ? String(orderReference) : undefined,
+      orderReference,
     });
 
     db.recordAuditLog({
-      actor: email.trim().toLowerCase(),
+      actor: email.toLowerCase(),
       role: 'guest',
       action: 'CONTACT_FORM_SUBMISSION',
       targetType: 'SUPPORT',
@@ -1448,22 +1652,33 @@ apiRouter.post('/contact/send', emailFormRateLimiter, (req: Request, res: Respon
   }
 });
 
+// Developer-only price drop simulator — STRICTLY DISABLED in production & requires admin auth
+apiRouter.post(
+  '/products/:productId/simulate-price-drop',
+  requireAdmin(['owner', 'admin']),
+  (req: AdminRequest, res: Response) => {
+    try {
+      if (!isDevSimulationEnabled()) {
+        return res.status(403).json({
+          success: false,
+          error: 'Price drop simulation is disabled in production.',
+        });
+      }
 
-apiRouter.post('/products/:productId/simulate-price-drop', (req: Request, res: Response) => {
-  try {
-    const { productId } = req.params;
-    const { newPriceCents } = req.body;
+      const { productId } = req.params;
+      const newPriceCents = Number(req.body?.newPriceCents);
 
-    if (!newPriceCents || Number(newPriceCents) <= 0) {
-      return res.status(400).json({ success: false, error: 'newPriceCents is required and must be greater than zero.' });
+      if (!Number.isFinite(newPriceCents) || newPriceCents <= 0) {
+        return res.status(400).json({ success: false, error: 'newPriceCents is required and must be greater than zero.' });
+      }
+
+      const result = db.simulatePriceDrop(productId, Math.round(newPriceCents));
+      res.json(result);
+    } catch (error: any) {
+      res.status(400).json({ success: false, error: error.message });
     }
-
-    const result = db.simulatePriceDrop(productId, Number(newPriceCents));
-    res.json(result);
-  } catch (error: any) {
-    res.status(400).json({ success: false, error: error.message });
   }
-});
+);
 
 // =========================================================================
 // ---- SECURED ADMIN CONTROL CENTRE API (/api/admin/*) ----
@@ -1820,7 +2035,11 @@ apiRouter.post(
   requireAdmin(['owner', 'admin']),
   (req: AdminRequest, res: Response) => {
     try {
-      const { action, note } = req.body || {};
+      const parsed = adminReconcileSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+      }
+      const { action, note, externalReference, manualRefundConfirmed } = parsed.data;
       const order = db.getOrderByReference(req.params.reference);
       if (!order) {
         return res.status(404).json({ success: false, error: `Order ${req.params.reference} not found.` });
@@ -1840,10 +2059,11 @@ apiRouter.post(
           }
         }
         const targetStatus: OrderStatus = order.status === 'FULFILMENT_ON_HOLD' ? 'PROCESSING' : 'PAID';
+        const refSuffix = externalReference ? ` (Ref: ${externalReference})` : '';
         const result = db.updateAdminOrder({
           reference: order.reference,
           nextStatus: targetStatus,
-          note: note || `Payment manually reconciled & confirmed by ${actor}`,
+          note: note || `Payment manually reconciled & confirmed by ${actor}${refSuffix}`,
           updatedBy: actor,
         });
         if (!result.success) {
@@ -1852,12 +2072,41 @@ apiRouter.post(
         return res.json({ success: true, order: result.order });
       }
 
+      if (action === 'mark_refund_pending') {
+        const result = db.updateAdminOrder({
+          reference: order.reference,
+          nextStatus: 'REFUND_PENDING',
+          note:
+            note ||
+            `Refund requested by ${actor}. Awaiting manual settlement in payment provider merchant portal.`,
+          updatedBy: actor,
+        });
+        if (!result.success) {
+          return res.status(400).json({ success: false, error: result.error });
+        }
+        return res.json({
+          success: true,
+          requiresManualPortalAction: true,
+          order: result.order,
+        });
+      }
+
       if (action === 'refund') {
+        // Automated gateway Refund APIs are not active yet — never simulate a COMPLETED refund.
+        if (!manualRefundConfirmed || !externalReference) {
+          return res.status(409).json({
+            success: false,
+            requiresManualPortalAction: true,
+            error:
+              'Automated gateway refunds are not enabled yet. Issue the refund in your payment provider merchant portal first, then resubmit with manualRefundConfirmed=true and the gateway externalReference.',
+          });
+        }
+
         if (order.status === 'PROCESSING' || order.status === 'SHIPPED') {
           const step1 = db.updateAdminOrder({
             reference: order.reference,
             nextStatus: 'REFUND_PENDING',
-            note: note || `Refund initiated by ${actor}`,
+            note: note || `Manual refund verification started by ${actor} (Ref: ${externalReference})`,
             updatedBy: actor,
           });
           if (!step1.success) {
@@ -1867,7 +2116,9 @@ apiRouter.post(
         const result = db.updateAdminOrder({
           reference: order.reference,
           nextStatus: 'REFUNDED',
-          note: note || `Order refunded cleanly by ${actor}`,
+          note:
+            note ||
+            `Manual refund recorded as completed by ${actor}. External gateway ref: ${externalReference}`,
           updatedBy: actor,
         });
         if (!result.success) {
@@ -1876,7 +2127,7 @@ apiRouter.post(
         return res.json({ success: true, order: result.order });
       }
 
-      return res.status(400).json({ success: false, error: 'action must be reconcile_paid or refund.' });
+      return res.status(400).json({ success: false, error: 'Unsupported reconciliation action.' });
     } catch (error: any) {
       res.status(500).json({ success: false, error: error.message });
     }

@@ -101,8 +101,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Active simulated payment flow state
+  // Active payment initiation & non-production sandbox flow state
   const [pendingOrder, setPendingOrder] = useState<Order | null>(null);
+  const [paymentInit, setPaymentInit] = useState<{
+    success?: boolean;
+    mode?: 'live' | 'sandbox' | 'simulated';
+    redirectUrl?: string;
+    error?: string;
+    instructions?: { title?: string; details?: string };
+  } | null>(null);
   const [isSimulatingPayment, setIsSimulatingPayment] = useState(false);
 
   if (!isOpen || !mounted || !customer) return null;
@@ -142,9 +149,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
       });
 
       // Initiate payment attempt with backend
-      await api.initiatePayment(order.reference, paymentMethod);
-
-      // Present payment simulation / sandbox gateway to user
+      const initResult = await api.initiatePayment(order.reference, paymentMethod);
+      setPaymentInit(initResult || null);
       setPendingOrder(order);
     } catch (err: any) {
       setErrorMessage(err.message || 'Failed to place order. Please check stock or details.');
@@ -289,48 +295,80 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose, o
               </div>
             </div>
 
-            {/* Sandbox Simulation Triggers */}
-            <div className="border-t border-neutral-200 pt-4 space-y-2.5">
-              <p className="text-xs font-bold text-neutral-700 uppercase tracking-wider text-center">
-                Sandbox Gateway Verification:
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  disabled={isSimulatingPayment}
-                  onClick={() => handleSimulatePaymentOutcome('SUCCESS')}
-                  className="py-2.5 px-3 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition-colors flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Approve Payment</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isSimulatingPayment}
-                  onClick={() => handleSimulatePaymentOutcome('FAIL')}
-                  className="py-2.5 px-3 bg-rose-600 text-white rounded-xl text-xs font-bold hover:bg-rose-700 transition-colors flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
-                >
-                  <AlertCircle className="w-4 h-4" />
-                  <span>Simulate Failure</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isSimulatingPayment}
-                  onClick={() => handleSimulatePaymentOutcome('CANCEL')}
-                  className="py-2.5 px-3 bg-neutral-200 text-neutral-700 rounded-xl text-xs font-bold hover:bg-neutral-300 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <span>Cancel Payment</span>
-                </button>
+            {/* Payment Status & Sandbox-Only Verification Controls */}
+            {paymentInit?.error && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{paymentInit.error}</span>
               </div>
+            )}
 
-              {pendingOrder.status === 'PAYMENT_FAILED' && (
-                <p className="text-xs text-rose-600 text-center font-medium">
-                  Payment attempt failed. You can re-try approval or choose another method.
+            {paymentInit?.instructions?.details && (
+              <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-3 text-xs text-neutral-700">
+                <p className="font-bold text-neutral-900 mb-0.5">{paymentInit.instructions.title || 'Payment Instructions'}</p>
+                <p className="text-[11px] leading-relaxed">{paymentInit.instructions.details}</p>
+              </div>
+            )}
+
+            {import.meta.env.DEV && paymentInit?.mode === 'sandbox' ? (
+              <div className="border-t border-neutral-200 pt-4 space-y-2.5">
+                <p className="text-xs font-bold text-amber-800 uppercase tracking-wider text-center">
+                  Non-Production Sandbox Controls (Dev Preview Only):
                 </p>
-              )}
-            </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    disabled={isSimulatingPayment}
+                    onClick={() => handleSimulatePaymentOutcome('SUCCESS')}
+                    className="py-2.5 px-3 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition-colors flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Approve (Sandbox)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isSimulatingPayment}
+                    onClick={() => handleSimulatePaymentOutcome('FAIL')}
+                    className="py-2.5 px-3 bg-rose-600 text-white rounded-xl text-xs font-bold hover:bg-rose-700 transition-colors flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <AlertCircle className="w-4 h-4" />
+                    <span>Simulate Failure</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isSimulatingPayment}
+                    onClick={() => handleSimulatePaymentOutcome('CANCEL')}
+                    className="py-2.5 px-3 bg-neutral-200 text-neutral-700 rounded-xl text-xs font-bold hover:bg-neutral-300 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Cancel Payment</span>
+                  </button>
+                </div>
+
+                {pendingOrder.status === 'PAYMENT_FAILED' && (
+                  <p className="text-xs text-rose-600 text-center font-medium">
+                    Payment attempt failed. You can retry sandbox approval or exit checkout.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="border-t border-neutral-200 pt-4 space-y-2.5 text-center">
+                <p className="text-xs text-neutral-700">
+                  Order status stays <strong>{pendingOrder.status}</strong> until the payment provider confirms receipt via verified server webhook.
+                </p>
+                {paymentInit?.redirectUrl && paymentInit.redirectUrl.startsWith('https://') && (
+                  <a
+                    href={paymentInit.redirectUrl}
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-neutral-950 hover:bg-orange-600 text-white rounded-xl text-xs font-bold transition-colors"
+                  >
+                    <span>Continue to Payment Provider</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </a>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           /* Multi-step Checkout Form Inside Scrollable Body */

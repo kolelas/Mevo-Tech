@@ -177,7 +177,7 @@ export const api = {
   }): Promise<Order> {
     const res = await fetch('/api/checkout/create-order', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: this.getCustomerAuthHeaders({ sessionId: params.sessionId }),
       body: JSON.stringify(params),
     });
     const data = await res.json();
@@ -189,14 +189,14 @@ export const api = {
   async initiatePayment(orderReference: string, providerId: PaymentProvider): Promise<any> {
     const res = await fetch('/api/payments/initiate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: this.getCustomerAuthHeaders(),
       body: JSON.stringify({ orderReference, providerId }),
     });
     const data = await res.json();
     return data;
   },
 
-  // Sandbox Webhook Simulator (for browser verification)
+  // Sandbox Webhook Simulator (development preview only — disabled in production)
   async simulatePaymentWebhook(
     orderReference: string,
     outcome: 'SUCCESS' | 'FAIL' | 'CANCEL',
@@ -204,7 +204,7 @@ export const api = {
   ): Promise<Order> {
     const res = await fetch('/api/payments/simulate-webhook', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: this.getCustomerAuthHeaders(),
       body: JSON.stringify({ orderReference, outcome, provider }),
     });
     const data = await res.json();
@@ -214,7 +214,9 @@ export const api = {
 
   // Order Details & Lookup
   async getOrderByReference(reference: string): Promise<Order> {
-    const res = await fetch(`/api/orders/${reference}`);
+    const res = await fetch(`/api/orders/${encodeURIComponent(reference)}`, {
+      headers: this.getCustomerAuthHeaders(),
+    });
     const data = await res.json();
     if (!data.success) throw new Error(data.error || 'Order not found');
     return data.order;
@@ -337,13 +339,8 @@ export const api = {
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
-    const storedCustomer = readStoredCustomerSummary();
-    const customerId = options?.customerId || storedCustomer.id;
-    const email = options?.email || storedCustomer.email;
     const sessionId = options?.sessionId || readStoredCartSessionId();
-
-    if (customerId) headers['x-customer-id'] = customerId;
-    if (email) headers['x-customer-email'] = email;
+    // Only attach anonymous cart correlation ID — never unsigned customer identity headers
     if (sessionId) headers['x-cart-session-id'] = sessionId;
     return headers;
   },
@@ -642,9 +639,9 @@ export const api = {
     userId?: string;
     customerEmail?: string;
   }): Promise<ProductReview> {
-    const res = await fetch(`/api/products/${productId}/reviews`, {
+    const res = await fetch(`/api/products/${encodeURIComponent(productId)}/reviews`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: this.getCustomerAuthHeaders(),
       body: JSON.stringify(review),
     });
     const data = await res.json();
@@ -660,9 +657,9 @@ export const api = {
     customTargetPriceCents?: number;
     customerId?: string;
   }): Promise<{ success: boolean; alert: PriceAlert; message: string }> {
-    const res = await fetch(`/api/products/${params.productId}/price-alerts`, {
+    const res = await fetch(`/api/products/${encodeURIComponent(params.productId)}/price-alerts`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: this.getCustomerAuthHeaders(),
       body: JSON.stringify(params),
     });
     const data = await res.json();
@@ -672,16 +669,18 @@ export const api = {
 
   async getPriceAlerts(email?: string): Promise<PriceAlert[]> {
     const query = email ? `?email=${encodeURIComponent(email)}` : '';
-    const res = await fetch(`/api/price-alerts${query}`);
+    const res = await fetch(`/api/price-alerts${query}`, {
+      headers: this.getCustomerAuthHeaders(),
+    });
     const data = await res.json();
     if (!data.success) throw new Error(data.error || 'Failed to fetch price alerts');
     return data.alerts;
   },
 
-  async cancelPriceAlert(alertId: string, email?: string): Promise<{ success: boolean; message: string }> {
-    const query = email ? `?email=${encodeURIComponent(email)}` : '';
-    const res = await fetch(`/api/price-alerts/${alertId}${query}`, {
+  async cancelPriceAlert(alertId: string, _email?: string): Promise<{ success: boolean; message: string }> {
+    const res = await fetch(`/api/price-alerts/${encodeURIComponent(alertId)}`, {
       method: 'DELETE',
+      headers: this.getCustomerAuthHeaders(),
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.error || 'Failed to cancel price alert');
@@ -689,14 +688,13 @@ export const api = {
   },
 
   async simulatePriceDrop(productId: string, newPriceCents: number): Promise<{ success: boolean; triggeredAlerts: PriceAlert[]; product: Product }> {
-    const res = await fetch(`/api/products/${productId}/simulate-price-drop`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ newPriceCents }),
-    });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error || 'Failed to simulate price drop');
-    return data;
+    return adminRequest<{ success: boolean; triggeredAlerts: PriceAlert[]; product: Product }>(
+      `/api/products/${encodeURIComponent(productId)}/simulate-price-drop`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ newPriceCents }),
+      }
+    );
   },
 
   // ---- Admin Control Centre Client (Strictly In-Memory Bearer JWT) ----

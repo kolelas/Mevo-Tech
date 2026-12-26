@@ -4,9 +4,30 @@ import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
 import { StaffRole } from '../types';
 
-// Runtime cryptographic fallback prevents hardcoded JWT secret literals when env var is unset
-const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
-const ADMIN_JWT_SECRET = process.env.ADMIN_JWT_SECRET || crypto.randomBytes(32).toString('hex');
+export function isProductionMode(): boolean {
+  return process.env.NODE_ENV === 'production';
+}
+
+export function isDevSimulationEnabled(): boolean {
+  return !isProductionMode() && process.env.ALLOW_DEV_SIMULATION !== 'false';
+}
+
+function resolveSigningSecret(envName: 'JWT_SECRET' | 'ADMIN_JWT_SECRET'): string {
+  const configured = process.env[envName]?.trim();
+  if (configured && configured.length >= 24) {
+    return configured;
+  }
+  if (isProductionMode()) {
+    throw new Error(
+      `[SECURITY] Missing or weak ${envName}. Production requires a secret of at least 24 characters.`
+    );
+  }
+  // Ephemeral CSPRNG fallback allowed strictly outside production
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const JWT_SECRET = resolveSigningSecret('JWT_SECRET');
+const ADMIN_JWT_SECRET = resolveSigningSecret('ADMIN_JWT_SECRET');
 const BCRYPT_ROUNDS = 10;
 
 // In-memory active & revoked admin token JTI registries for instant server-side logout/session revocation
@@ -21,20 +42,19 @@ export function hashPassword(plainText: string): string {
 }
 
 /**
- * Compare an attempted password against a bcrypt hash or legacy hash.
+ * Compare an attempted password strictly against a bcrypt hash.
+ * Plaintext fallback removed to prevent credential exposure or weak storage.
  */
-export function verifyPassword(plainText: string, storedHashOrPlain: string): boolean {
-  if (!plainText || !storedHashOrPlain) return false;
-  // If stored value is already a bcrypt hash
-  if (storedHashOrPlain.startsWith('$2a$') || storedHashOrPlain.startsWith('$2b$')) {
-    try {
-      return bcrypt.compareSync(plainText.trim(), storedHashOrPlain);
-    } catch {
-      return false;
-    }
+export function verifyPassword(plainText: string, storedHash: string): boolean {
+  if (!plainText || !storedHash) return false;
+  if (!storedHash.startsWith('$2a$') && !storedHash.startsWith('$2b$')) {
+    return false;
   }
-  // Graceful fallback during migration for pre-seeded passwords
-  return plainText.trim() === storedHashOrPlain.trim();
+  try {
+    return bcrypt.compareSync(plainText.trim(), storedHash);
+  } catch {
+    return false;
+  }
 }
 
 export interface CustomerJwtPayload {
@@ -212,21 +232,74 @@ export function verifyPayfastSignature(
   }
 
   const computedHash = crypto.createHash('md5').update(pfParamString).digest('hex');
-  return computedHash.toLowerCase() === receivedSignature.toLowerCase();
+  return timingSafeCompareSecret(computedHash.toLowerCase(), receivedSignature.trim().toLowerCase());
 }
 
 /**
- * Verify Paystack Webhook HMAC-SHA512 Signature
+ * Verify Paystack Webhook HMAC-SHA512 Signature (fail closed if secret or header missing).
  */
 export function verifyPaystackSignature(
   rawBody: string | Buffer,
   signatureHeader: string | undefined,
   secretKey?: string
 ): boolean {
-  if (!signatureHeader) return false;
-  const secret = secretKey || process.env.PAYSTACK_SECRET_KEY || 'sk_test_mevo_tech_rsa_gateway_secret';
+  if (!signatureHeader || !signatureHeader.trim()) return false;
+  const secret = (secretKey ?? process.env.PAYSTACK_SECRET_KEY ?? '').trim();
+  if (!secret) return false;
   const computedHash = crypto.createHmac('sha512', secret).update(rawBody).digest('hex');
-  return computedHash === signatureHeader;
+  return timingSafeCompareSecret(computedHash.toLowerCase(), signatureHeader.trim().toLowerCase());
+}
+
+/**
+ * Verify Ozow Payments API SHA-512 HashCheck (fail closed if private key or HashCheck missing).
+ * Field concatenation follows Ozow Payments API webhook specification (lowercased prior to SHA-512).
+ */
+export function verifyOzowHashCheck(
+  data: Record<string, unknown>,
+  privateKey?: string
+): boolean {
+  const key = (privateKey ?? process.env.OZOW_PRIVATE_KEY ?? '').trim();
+  if (!key) return false;
+
+  const receivedHash = String(data.Hash ?? data.hash ?? data.HashCheck ?? data.hashCheck ?? '').trim();
+  if (!receivedHash) return false;
+
+  const orderedFields = [
+    data.SiteCode ?? data.siteCode ?? '',
+    data.TransactionId ?? data.transactionId ?? '',
+    data.TransactionReference ?? data.transactionReference ?? '',
+    data.Amount ?? data.amount ?? '',
+    data.Status ?? data.status ?? '',
+    data.Optional1 ?? data.optional1 ?? '',
+    data.Optional2 ?? data.optional2 ?? '',
+    data.Optional3 ?? data.optional3 ?? '',
+    data.Optional4 ?? data.optional4 ?? '',
+    data.Optional5 ?? data.optional5 ?? '',
+    data.CurrencyCode ?? data.currencyCode ?? '',
+    data.IsTest ?? data.isTest ?? '',
+    data.StatusMessage ?? data.statusMessage ?? '',
+  ];
+
+  const payload = `${orderedFields.map((v) => String(v ?? '')).join('')}${key}`.toLowerCase();
+  const computed = crypto.createHash('sha512').update(payload).digest('hex');
+  return timingSafeCompareSecret(computed.toLowerCase(), receivedHash.toLowerCase());
+}
+
+/**
+ * Verify generic HMAC-SHA256 webhook signature (used by crypto gateway webhook adapter).
+ * Fails closed when secret or signature header is missing.
+ */
+export function verifyHmacSha256Signature(
+  rawBody: string | Buffer,
+  signatureHeader: string | undefined,
+  secretKey?: string
+): boolean {
+  if (!signatureHeader || !signatureHeader.trim()) return false;
+  const secret = (secretKey ?? '').trim();
+  if (!secret) return false;
+  const normalized = signatureHeader.trim().replace(/^sha256=/i, '').toLowerCase();
+  const computed = crypto.createHmac('sha256', secret).update(rawBody).digest('hex').toLowerCase();
+  return timingSafeCompareSecret(computed, normalized);
 }
 
 /**

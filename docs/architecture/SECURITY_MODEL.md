@@ -1,44 +1,57 @@
 # MEVO TECH — Security Model & Audit Baseline
 
-**Last Reviewed:** `2026-12-26`  
+**Last Reviewed:** `2026-12-26` (Post-Batch 1 Remediation)  
 **Standards Referenced:** OWASP Top 10, OWASP API Security Top 10 (2023), OWASP ASVS, Firebase Security Rules v2, POPIA (Act 4 of 2013)
 
 ---
 
 ## 1. Verified Safeguards Currently Implemented
 
-- **Admin RBAC & Session Revocation (`src/server/api.ts`, `src/server/security.ts`):**
-  - Admin routes require `Authorization: Bearer <admin-jwt>` verified against `ADMIN_JWT_SECRET` with `tokenType === 'admin'`, active JTI registry lookup, and live staff suspension check.
-  - Logout and `revoke-others` immediately invalidate JTIs server-side.
-- **First-Run Admin Bootstrap Gate (`src/server/api.ts`, `src/components/admin/AdminAuthGate.tsx`):**
-  - Locks down when `ADMIN_PASSCODE` env var is set or once an owner credential hash has been claimed.
-- **Password Hashing:** `bcryptjs` (cost factor 10) for new passwords; `crypto.timingSafeEqual` over SHA-256 digests in `timingSafeCompareSecret`.
-- **Rate Limiting (`src/server/security.ts`, `server.ts`):**
+- **Signed Customer & Admin JWT Authentication (`src/server/api.ts`, `src/server/security.ts`):**
+  - Unsigned `x-customer-id` and `x-customer-email` header trust fallback **removed** in Batch 1.
+  - Protected customer routes (`/api/customer/me`, `/orders`, `/export-data`, `/delete-account`, `/profile`, `/favourites/toggle`, `/api/checkout/create-order`, `/api/payments/initiate`, `/api/orders/:reference`, `/api/price-alerts`) enforce verified `Authorization: Bearer <customer-jwt>` and ownership checks (`401` unauthenticated, `403` cross-customer IDOR).
+  - Guest order lookup remains isolated to rate-limited `POST /api/orders/lookup` requiring matching `reference` + `email`.
+  - Admin routes require `Authorization: Bearer <admin-jwt>` verified against `ADMIN_JWT_SECRET`, active JTI registry lookup, and live staff suspension check. Logout and `revoke-others` immediately invalidate JTIs server-side.
+- **Production Secret Enforcement (`src/server/security.ts`):**
+  - `JWT_SECRET` and `ADMIN_JWT_SECRET` throw on startup in `NODE_ENV === 'production'` if missing or shorter than 24 characters (ephemeral CSPRNG fallback strictly dev/test only).
+- **Strict Bcrypt Password Verification (`src/server/security.ts`):**
+  - Legacy plaintext comparison fallback **removed** in Batch 1; `verifyPassword()` requires `$2a$`/`$2b$` bcrypt hashes only.
+- **Fail-Closed Payment Webhook Integrity (`src/server/payment/*`, `server.ts`, `src/server/api.ts`):**
+  - `server.ts` preserves exact raw request bytes (`req.rawBody`) for JSON and form-urlencoded webhook verification.
+  - All signature comparisons use `crypto.timingSafeEqual` over SHA-256 digests (`timingSafeCompareSecret`).
+  - **PayFast:** Deterministic alphabetical MD5 signing, fail-closed on missing config/signature, server-to-server `POST /eng/query/validate` helper in live mode / when enabled.
+  - **Paystack:** Removed `!isConfigured()` bypass and literal secret fallback; raw-body HMAC-SHA512 verification.
+  - **Ozow:** Replaced unconditional `isValid: true` with fail-closed SHA-512 `HashCheck` verification.
+  - **Payflex:** Fails closed unconditionally until official closed merchant signing specification & credentials are provisioned.
+  - **Crypto:** Fails closed via HMAC-SHA256 verification against `CRYPTO_WEBHOOK_SECRET`; production initiation blocked.
+  - **Idempotency & Mismatch Holds (`src/server/payment/idempotency.ts`, `src/utils/calculations.ts`):** Duplicate webhook events return `200 { duplicate: true }` without mutating stock/attempts twice; currency and integer-cent amount mismatches transition orders (including from `PENDING_PAYMENT`) into `FULFILMENT_ON_HOLD`.
+  - **Honest Refunds:** All 5 adapters return `{ success: false, status: 'FAILED', requiresManualReview: true }` instead of simulated `COMPLETED` refunds. Admin `/api/admin/payments/:reference/reconcile` rejects `action: 'refund'` (`409`) unless `manualRefundConfirmed: true` and a non-empty `externalReference` are recorded.
+- **Simulation Endpoint Gating (`src/server/api.ts`, `src/components/CheckoutModal.tsx`):**
+  - `/api/payments/simulate-webhook` and `/api/products/:productId/simulate-price-drop` return `403` whenever `NODE_ENV === 'production'` (or `ALLOW_DEV_SIMULATION === 'false'`). `simulate-price-drop` also requires admin RBAC.
+  - Checkout UI renders sandbox approval controls strictly when `import.meta.env.DEV && paymentInit?.mode === 'sandbox'`.
+- **Zod Runtime Input Validation (`src/server/validation.ts`):**
+  - Enforced across auth, checkout, payment initiate, simulate webhook, order lookup, reviews, price alerts, newsletter, contact, and admin payment reconciliation routes.
+- **OAuth Callback Hardening (`server.ts`):**
+  - `/auth/callback` `postMessage` targetOrigin restricted from `'*'` to `window.location.origin`.
+- **Rate Limiting (`src/server/security.ts`):**
   - General API (`600/15m`), Auth (`20/15m`), Checkout (`40/15m`), Email Forms (`5/10m`).
-- **CSV Formula Injection Neutralization (`src/utils/adminMetrics.ts`):**
-  - `sanitizeCsvCell` prefixes dangerous leading characters (`=`, `+`, `-`, `@`, `\t`, `\r`) and applies RFC-4180 quoting.
-- **HTTP Security Headers (`server.ts`):** `helmet` enabled (with iframe/COOP overrides required only for the AI Studio preview shell).
-- **Default-Deny Firestore Catch-All (`firestore.rules`):** Unmatched paths deny read/write.
-- **Profile Mass-Assignment Filtering (`src/server/security.ts`):** `sanitizeCustomerProfileUpdates` strips `role`, `isPro`, `status`, `restrictionReason`, `id`, `createdAt`, `email`, `authProvider`.
+- **Firestore Rules Baseline (`firestore.rules`):**
+  - Default-deny catch-all; `/coupons` bulk `list` restricted to `isAdmin()`; `/priceAlerts` `create` requires signed-in email match and bounded field lengths.
+- **CSV Formula Injection Neutralization (`src/utils/adminMetrics.ts`):** `sanitizeCsvCell` escapes formula prefixes and quotes cells cleanly.
+- **Profile Mass-Assignment Filtering (`src/server/security.ts`):** `sanitizeCustomerProfileUpdates` strips privilege/identity fields.
 
 ---
 
-## 2. Open Security Findings (Code-Inspected, Not Yet Remediated)
-
-> **Honest Disclosure:** These findings MUST be remediated before production launch.
+## 2. Remaining Open Security Findings
 
 | Severity | Finding | Location | Remediation Required |
 |---|---|---|---|
-| **Critical** | Unsigned header-based customer identity spoofing fallback (`x-customer-id`, `x-customer-email`) when no Bearer JWT is sent | `src/server/api.ts` lines 100–112 | Require verified JWT (`verifyCustomerToken`) or signed Firebase ID token (`verifyIdToken`) for all authenticated customer actions & PII reads; never trust client-supplied identity headers. |
-| **Critical** | Payment webhooks unconditionally report `isValid: true, signatureVerified: true` in Ozow, Payflex, and Crypto adapters; Paystack bypasses verification when `!isConfigured()` | `src/server/payment/ozow.ts`, `payflex.ts`, `crypto.ts`, `paystack.ts` | Fail closed on missing secrets/signatures; implement raw-body HMAC/SHA-512/Svix verification and PayFast `POST /eng/query/validate` server-to-server check before marking any order `PAID`. |
-| **Critical** | Simulation endpoints exposed in main router (`/api/payments/simulate-webhook`, `/api/products/:productId/simulate-price-drop`) | `src/server/api.ts` lines 780, 1452 | Disable or strictly gate behind `NODE_ENV === 'test'` / authenticated admin test flag so external callers cannot spoof paid orders or price drops. |
-| **High** | Hardcoded sandbox/fallback secrets in payment adapters (`sk_test_sample`, `testpassphrase`, `sandbox_private_key`, etc.) | `src/server/payment/*.ts`, `src/server/security.ts` | Fail startup or return `503 Gateway Not Configured` in production if real env secrets are absent. |
-| **High** | Legacy plaintext password comparison fallback in `verifyPassword` | `src/server/security.ts` line 37 | Remove plaintext fallback once all accounts carry bcrypt hashes. |
-| **High** | Permissive Firestore rules: public `list` on `/coupons`, unauthenticated `create` on `/priceAlerts`, hardcoded admin emails | `firestore.rules` lines 26–32, 60–71 | Restrict `/coupons` list, validate schema/types/lengths and auth/rate limits on `/priceAlerts`, move admin roles to custom claims or protected role docs, and lint with `@firebase/eslint-plugin-security-rules`. |
-| **High** | Wildcard `postMessage` target origin (`'*'`) in OAuth callback | `server.ts` line 74 | Replace `'*'` with explicit validated `window.location.origin` / configured `APP_URL`. |
-| **Medium** | `JWT_SECRET` and `ADMIN_JWT_SECRET` fall back to random per-process bytes; sessions/rate limits stored in memory | `src/server/security.ts` | Require persistent secrets in production (`process.env`) and back session revocation & rate limiting with a durable shared store. |
-| **Medium** | `zod` is installed but not wired across request bodies/params | `src/server/api.ts` | Add strict Zod input validation schemas (types, bounds, string lengths, enum allowlists) on all mutating endpoints. |
-| **Medium** | `helmet` disables `contentSecurityPolicy` and `xFrameOptions` globally | `server.ts` lines 21–24 | Apply strict CSP/framing policy when `NODE_ENV === 'production'` outside preview iframe. |
+| **High** | Server persistence, session JTI revocation registry, rate-limit counters, and webhook idempotency ledger are still in-memory (lost on restart / horizontal scaling) | `src/server/db.ts`, `src/server/security.ts`, `src/server/payment/idempotency.ts` | Migrate to durable persistent database & shared cache/store in Persistence Batch (Batch 2). |
+| **High** | Direct `/api/customer/social-login` is gated off in production (`403`) rather than wired to server-side Firebase/OAuth `verifyIdToken` verification | `src/server/api.ts` | Wire verified OAuth / Firebase ID token verification before enabling social sign-in in production. |
+| **Medium** | `firestore.rules` still includes allowlisted admin emails alongside `request.auth.token.admin == true` | `firestore.rules` lines 28–35 | Remove email allowlist once Firebase Auth custom claims are provisioned. |
+| **Medium** | `helmet` disables `contentSecurityPolicy` and `xFrameOptions` globally for preview iframe compatibility | `server.ts` lines 21–24 | Apply strict CSP/framing policy when serving on standalone production domain. |
+| **Medium** | Customer auth JWT is stored in browser `localStorage` (`mevo_customer_token_v1`) | `src/services/api.ts` | Evaluate HttpOnly `Secure` `SameSite=Lax/Strict` session cookies for production hardening. |
+| **Low** | `src/server/api.ts` admin CRUD routes (`products`, `orders`, `staff`, `settings`) still rely on manual checks inside `db.ts` rather than Zod schemas | `src/server/api.ts` | Expand Zod coverage to admin mutation routes during Batch 2. |
 
 ---
 
@@ -47,4 +60,4 @@
 1. **Cross-Border Transfers (POPIA Section 72):** Dispatching dropshipping orders to international suppliers transmits customer name, shipping address, phone, and email outside South Africa. Document contractual safeguards, privacy notices, and minimal-necessary data sharing.
 2. **Behavioral Profiling & Targeted Ads:** Storefront tracking (`/api/personalization/track`) and targeted partner ads must disclose tracking, respect opt-out/consent controls, and support data export/deletion requests.
 3. **Secret Hygiene:** Zero credentials committed to source control. All provider API keys and signing secrets must live in server-side environment variables / Secret Manager and never use `VITE_` prefixes.
-4. **Supplier Order Integrity Gate:** Supplier order submission is forbidden unless server-verified payment confirmation, amount match, currency match, and idempotency key checks all pass.
+4. **Supplier Order Integrity Gate:** Supplier order submission is forbidden unless `isPaymentVerifiedForFulfilment(order)` is true alongside verified signature, amount match, currency match, and idempotency key checks.

@@ -1,58 +1,56 @@
 # MEVO TECH — Implementation Batch Status
 
 **Last Updated:** `2026-12-26`  
-**Latest Commit SHA (in this container):** *Unavailable — `/app/applet` has no `.git` repository; sync/verify commit SHA from the connected GitHub repository.*
+**Latest Commit SHA (in this container):** *Unavailable — `/app/applet` has no `.git` repository; verify and commit/push Batch 1 from the connected GitHub repository (`https://github.com/kolelas/Mevo-Tech`, branch `main`, starting docs commit `9368cf00aa8292b144133d4676d345b7641a556b`).*
 
 ---
 
 ## Batch 0 — Mandatory Governance, Documentation & Codebase Audit (Completed `2026-12-26`)
+- Created initial 7 governance documents under `/docs/`.
+- No application code modified; baseline `npm test` passed `67/67`.
 
-### 1. References Consulted (Last Checked: `2026-12-26`)
-- React 19, TypeScript, Vite, Tailwind CSS v4, Express, Node.js, Zod, express-rate-limit
-- Firebase Cloud Firestore, Security Rules, Auth, Admin SDK, Pricing/Quotas
-- CJdropshipping Developer Portal (`developers.cjdropshipping.com`), BigBuy REST API (`api.bigbuy.eu/rest/doc`)
-- PayFast, Paystack, Ozow (`HashCheck` / One API Svix), Payflex
-- Frankfurter FX API v2, Open Exchange Rates, ECB Reference Rates
-- DHL MyDHL API, 17TRACK API
-- SARS Customs & VAT, ICASA, NRCS, CPA (68 of 2008), ECTA (25 of 2002), EU VAT OSS/IOSS
-- Information Regulator of SA (POPIA), EU GDPR
-- OWASP Top 10, OWASP API Security Top 10 (2023), OWASP ASVS, Helmet.js, Node Test Runner, OWASP CSV Injection, Google Cloud Run
+---
 
-### 2. Files & Modules Created / Changed
-- Created `/docs/learning/REFERENCE_LIBRARY.md`
-- Created `/docs/architecture/MASTER_ARCHITECTURE.md`
-- Created `/docs/architecture/DATA_MODEL.md`
-- Created `/docs/architecture/INTEGRATION_REGISTER.md`
-- Created `/docs/architecture/SECURITY_MODEL.md`
-- Created `/docs/operations/PRODUCTION_READINESS.md`
-- Created `/docs/implementation/BATCH_STATUS.md`
-- **No application code modified in this batch** (including the Admin `Products` page revert request — held pending confirmation because no `.git` history exists in this container to revert safely without risking unapproved removal of `AdminProductDetailView.tsx`).
+## Batch 1 — Reference Governance, Security Remediation & Payment Integrity (Completed `2026-12-26`)
 
-### 3. Existing Features Reused & Inspected
-- `src/utils/calculations.ts`, `src/utils/adminMetrics.ts`, `src/utils/personalization.ts`, `src/utils/abandonedCart.ts`
-- `src/server/api.ts`, `src/server/db.ts`, `src/server/security.ts`, `src/server/payment/*`
-- `src/lib/firebase.ts`, `firebase-blueprint.json`, `firestore.rules`, `src/data/categories.ts`, `src/components/admin/*`
+### 1. References Consulted & Logged
+Recorded in `/docs/learning/REFERENCE_CHECK_LOG.md`:
+- Express.js 4x (`express ^4.21.2` raw-body `verify` hook)
+- Node.js `crypto` (`timingSafeEqual`, HMAC-SHA512, SHA-512, HMAC-SHA256)
+- PayFast ITN + REST v1, Paystack REST API, Ozow Payments API (`HashCheck`), Payflex Merchant Portal
+- OWASP API Security Top 10 (2023) & ASVS
+- Zod `^4.6.7`, Firebase Security Rules v2, Firebase Admin SDK tier constraints
 
-### 4. Status Breakdown
-- **Implemented:** Governance documentation suite (7 files); existing storefront & Admin Control Centre shell.
-- **Tested:** Existing `npm test` suite executed `2026-12-26` — **`67/67` passing** (`0` failures).
-- **Externally Verified:** Official documentation URLs verified via web search `2026-12-26`. External payment/supplier APIs are **NOT** externally verified yet.
-- **Simulated:** PayFast (partial), Paystack (partial), Ozow, Payflex, Crypto payment adapters, transactional emails, in-memory `db.ts` store, domestic warehouse stock seed data.
-- **Planned:** Security remediation, persistent DB migration, supplier-adapter architecture (CJdropshipping/BigBuy), hybrid FX/landed-cost pricing engine, destination-aware tax/duty engine, international tracking integration, dropshipping fulfilment state machine.
+### 2. Files Created / Modified
+- **Governance Docs:** Created `/docs/learning/REFERENCE_CHECK_LOG.md`; updated `REFERENCE_LIBRARY.md`, `SECURITY_MODEL.md`, `INTEGRATION_REGISTER.md`, `PRODUCTION_READINESS.md`, `BATCH_STATUS.md`.
+- **Server & Security:** `server.ts` (raw-body capture + restricted `/auth/callback` `postMessage` origin), `src/server/security.ts` (prod secret enforcement, removed plaintext password fallback, removed literal Paystack fallback secret, timing-safe MD5/HMAC/Ozow/SHA-256 helpers), `src/server/validation.ts` (new Zod v4 schemas).
+- **Payment Integrity:** `src/server/payment/types.ts`, `payfast.ts`, `paystack.ts`, `ozow.ts`, `payflex.ts`, `crypto.ts`, `src/server/payment/idempotency.ts` (new ledger + currency check + fulfilment gate), `src/utils/calculations.ts` (allow `PENDING_PAYMENT -> FULFILMENT_ON_HOLD` on tampered amount/currency webhooks).
+- **API, Client & Checkout Safety:** `src/server/api.ts`, `src/services/api.ts`, `src/components/CheckoutModal.tsx`, `firestore.rules`.
+- **Tests:** Created `src/server/paymentIntegrity.test.ts` and registered in `package.json` `"test"`.
+- **Unchanged / Preserved:** Storefront design, Admin Overview dashboard, `AdminCatalogPanels.tsx` / `AdminProductDetailView.tsx` (preserved pending user decision on earlier revert request), no supplier/pricing/shipping modules started.
 
-### 5. Immediate Security & Compliance Concerns Flagged
-See full table in `/docs/architecture/SECURITY_MODEL.md`. Highest priority:
-1. Unsigned `x-customer-id` / `x-customer-email` header trust fallback in `src/server/api.ts`.
-2. Unverified webhook handlers (`ozow.ts`, `payflex.ts`, `crypto.ts`) and Paystack `!isConfigured()` bypass.
-3. Exposed simulation endpoints (`/api/payments/simulate-webhook`, `/api/products/:productId/simulate-price-drop`).
-4. Hardcoded sandbox credential fallbacks and legacy plaintext password check.
-5. Permissive `firestore.rules` and wildcard `postMessage` origin in `server.ts`.
-6. POPIA Section 72 cross-border transfer obligations, ICASA/NRCS import eligibility, and SARS customs/Incoterms confirmation.
+### 3. Persistence Review & Migration Path (`src/server/db.ts`)
+- **Current state:** All 19 entity stores in `src/server/db.ts` plus `activeAdminSessions`/`revokedAdminJtis` (`security.ts`) and `webhookIdempotency` (`idempotency.ts`) are process-local in-memory `Map`/array structures. **Not durable across restarts or multi-instance Cloud Run scaling.**
+- **No second DB introduced** and no destructive migrations performed in Batch 1.
+- **Recommended Batch 2 Migration Path:**
+  1. Confirm Firebase project billing/IAM tier (Starter Tier blocks IAM-dependent `firebase-admin` Firestore writes) **or** select managed PostgreSQL/Cloud SQL.
+  2. Extract a repository interface layer behind `src/server/db.ts` (`IStoreRepository`) covering orders, payment attempts, webhook idempotency keys, products/supplier links, customers, staff, sessions, and audit logs.
+  3. Add unique constraints/transactions for order references, stock/availability reservations, and webhook idempotency keys.
+  4. Replace domestic Sandton warehouse inventory concepts with supplier-synced dropshipping availability (`SupplierProductLink`, `SupplierOrderFulfilment`) aligned with permanent business rules.
 
-### 6. Outstanding Dependencies & Recommended Next Batches
-- **Pending User Action (Products Page Revert):** Clarify whether to remove the `Open SKU` (`AdminProductDetailView.tsx`) view from `AdminCatalogPanels.tsx` or re-sync the Products page directly from GitHub (since no `.git` history exists here).
-- **Batch 1 — Security Remediation & Payment Integrity:** Remove header spoofing, gate simulation endpoints, enforce Zod input validation, harden `firestore.rules`, fail-closed webhook verification (PayFast ITN POST validation + Paystack real API + Ozow HashCheck/Svix), restrict `postMessage` origin.
-- **Batch 2 — Persistent Database & Business-Model Alignment:** Confirm Firebase project tier / persistence backend; migrate `src/server/db.ts` out of memory; replace Sandton depot warehouse inventory model with dropshipping supplier availability schema.
-- **Batch 3 — Supplier Adapter Layer:** Build `SupplierAdapter` interface + CJdropshipping v2.0 adapter (and evaluate BigBuy SA coverage once credentials/eligibility are confirmed).
-- **Batch 4 — FX & Hybrid Pricing Engine:** Integrate Frankfurter v2 FX caching + configurable spread + landed-cost calculator + margin floors + manual override locks + price history + unprofitable-SKU alerts.
-- **Batch 5 — International Checkout, Tax & Tracking:** Multi-country checkout/currency, destination tax/duty disclosures, payment-verified supplier order submission with idempotency, tracking sync (17TRACK / DHL).
+### 4. Verification Results (`2026-12-26`)
+- `npm test`: **`75/75` passed (`0` failures)** — includes 67 existing tests + 8 new Batch 1 security/payment/API integration tests.
+- `compile_applet` (`vite build`): **Succeeded**.
+- `lint_applet` (`tsc --noEmit`): **Succeeded (0 errors)**.
+
+### 5. Bugs Discovered & Fixed During Batch 1 Verification
+1. `PayFastProvider.verifyWebhook` previously failed to parse JSON-formatted `rawBody` strings (fixed to parse both JSON and `application/x-www-form-urlencoded`).
+2. `canTransitionOrderStatus('PENDING_PAYMENT', 'FULFILMENT_ON_HOLD')` returned `false`, preventing tampered-amount or wrong-currency webhooks from holding unpaid orders (fixed in `src/utils/calculations.ts`).
+3. Removed non-existent `'PACKED'` status from `PAYMENT_VERIFIED_STATUSES` in `idempotency.ts` (caught by `tsc --noEmit`).
+
+### 6. Honest Remaining Limitations (Do NOT Start Batch 2 Until Approved)
+- **No `.git` repo in this container:** Unable to verify starting SHA `9368cf00aa8292b144133d4676d345b7641a556b` locally or push commits. Sync changes to GitHub repository manually.
+- **No live payment gateway credentials:** External live/sandbox verification of PayFast ITN remote POST, Paystack Initialize, Ozow One API/Payments API, Payflex onboarding, and Crypto gateway selection remain open.
+- **In-memory persistence:** Server restarts reset orders, users, claimed admin auth, and webhook idempotency keys.
+- **Social login:** Direct unverified claims are blocked in production (`403`) until server-side ID token verification is wired.
+- **Pending User Decision (Products Page Revert):** `AdminProductDetailView.tsx` remains intact awaiting explicit confirmation.

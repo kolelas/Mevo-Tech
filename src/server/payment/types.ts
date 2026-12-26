@@ -24,6 +24,7 @@ export interface PaymentInitiateResult {
     cryptoNetwork?: string;
     expiresAt?: string;
   };
+  mode?: 'live' | 'sandbox' | 'simulated';
   error?: string;
 }
 
@@ -36,6 +37,7 @@ export interface PaymentWebhookVerificationResult {
   amountCents: number;
   currency: string;
   signatureVerified: boolean;
+  remoteValidated?: boolean;
   rawPayload: Record<string, unknown>;
   error?: string;
 }
@@ -52,6 +54,7 @@ export interface RefundResult {
   refundReference: string;
   amountCents: number;
   status: 'COMPLETED' | 'PENDING' | 'FAILED';
+  requiresManualReview?: boolean;
   error?: string;
 }
 

@@ -27,9 +27,28 @@ async function startServer() {
     })
   );
 
-  // Middleware for JSON & form parsing
-  app.use(express.json({ limit: '2mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+  // Middleware for JSON & form parsing (preserve exact rawBody bytes for webhook HMAC/ITN verification)
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req: express.Request & { rawBody?: string }, _res, buf) => {
+        if (buf && buf.length > 0) {
+          req.rawBody = buf.toString('utf8');
+        }
+      },
+    })
+  );
+  app.use(
+    express.urlencoded({
+      extended: true,
+      limit: '2mb',
+      verify: (req: express.Request & { rawBody?: string }, _res, buf) => {
+        if (buf && buf.length > 0) {
+          req.rawBody = buf.toString('utf8');
+        }
+      },
+    })
+  );
 
   // Health check
   app.get('/health', (_req, res) => {
@@ -71,7 +90,8 @@ async function startServer() {
           <script>
             try {
               if (window.opener) {
-                window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS', provider: 'social' }, '*');
+                var targetOrigin = window.location.origin;
+                window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS', provider: 'social' }, targetOrigin);
                 setTimeout(function() { window.close(); }, 500);
               } else {
                 window.location.href = '/';

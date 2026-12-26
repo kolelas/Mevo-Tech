@@ -1,6 +1,14 @@
 import crypto from 'crypto';
-import { IPaymentProvider, PaymentInitiateParams, PaymentInitiateResult, PaymentWebhookVerificationResult, RefundParams, RefundResult } from './types';
+import {
+  IPaymentProvider,
+  PaymentInitiateParams,
+  PaymentInitiateResult,
+  PaymentWebhookVerificationResult,
+  RefundParams,
+  RefundResult,
+} from './types';
 import { calculatePayflexInstalments, formatZAR } from '../../utils/calculations';
+import { isProductionMode } from '../security';
 
 export class PayflexProvider implements IPaymentProvider {
   readonly id = 'payflex' as const;
@@ -15,9 +23,9 @@ export class PayflexProvider implements IPaymentProvider {
     clientSecret?: string;
     environment?: string;
   }) {
-    this.clientId = config?.clientId || process.env.PAYFLEX_CLIENT_ID || 'sandbox_client_id';
-    this.clientSecret = config?.clientSecret || process.env.PAYFLEX_CLIENT_SECRET || 'sandbox_secret';
-    this.environment = config?.environment || process.env.PAYFLEX_ENVIRONMENT || 'sandbox';
+    this.clientId = (config?.clientId ?? process.env.PAYFLEX_CLIENT_ID ?? '').trim();
+    this.clientSecret = (config?.clientSecret ?? process.env.PAYFLEX_CLIENT_SECRET ?? '').trim();
+    this.environment = (config?.environment ?? process.env.PAYFLEX_ENVIRONMENT ?? 'sandbox').trim();
   }
 
   isConfigured(): boolean {
@@ -40,52 +48,74 @@ export class PayflexProvider implements IPaymentProvider {
       };
     }
 
+    if (isProductionMode() || !this.isConfigured()) {
+      if (isProductionMode()) {
+        return {
+          success: false,
+          provider: 'payflex',
+          paymentReference: order.reference,
+          mode: 'live',
+          error:
+            'Payflex live merchant API integration is pending onboarding and credential provisioning.',
+        };
+      }
+    }
+
     const { instalmentCents } = calculatePayflexInstalments(order.totalCents);
-    const mockPayflexToken = crypto.randomBytes(16).toString('hex');
-    const redirectUrl = `/checkout/payment-redirect?provider=payflex&order=${order.reference}&token=${mockPayflexToken}&returnUrl=${encodeURIComponent(returnUrl)}&cancelUrl=${encodeURIComponent(cancelUrl)}`;
+    const sandboxToken = crypto.randomBytes(16).toString('hex');
+    const redirectUrl = `/checkout/payment-redirect?provider=payflex&mode=sandbox&order=${encodeURIComponent(order.reference)}&token=${sandboxToken}&returnUrl=${encodeURIComponent(returnUrl)}&cancelUrl=${encodeURIComponent(cancelUrl)}`;
 
     return {
       success: true,
       provider: 'payflex',
       paymentReference: order.reference,
       redirectUrl,
+      mode: 'sandbox',
       instructions: {
         type: 'REDIRECT',
-        title: 'Payflex 4x Interest-Free Payments',
-        details: `Pay 4 equal instalments of ${formatZAR(instalmentCents)} over 6 weeks. First payment due today.`,
+        title: 'Payflex 4x Interest-Free Payments (Sandbox Preview)',
+        details: `Sandbox preview only: 4 instalments of ${formatZAR(instalmentCents)} over 6 weeks. Live API pending merchant onboarding.`,
       },
     };
   }
 
   async verifyWebhook(
-    headers: Record<string, string>,
+    _headers: Record<string, string>,
     body: Record<string, unknown> | string
   ): Promise<PaymentWebhookVerificationResult> {
-    const data = typeof body === 'string' ? JSON.parse(body) : body;
-    const orderReference = (data.orderReference || data.reference || '') as string;
-    const providerTransactionId = (data.transactionId || `PFX_${Date.now()}`) as string;
-    const statusStr = ((data.status || 'SUCCESSFUL') as string).toUpperCase();
-    const amountCents = Number(data.amountCents || 0);
+    let rawPayload: Record<string, unknown> = {};
+    try {
+      rawPayload = typeof body === 'string' ? (JSON.parse(body) as Record<string, unknown>) : body;
+    } catch {
+      rawPayload = typeof body === 'string' ? { raw: body } : {};
+    }
 
+    // Payflex webhook signing specification is closed behind merchant onboarding.
+    // Fail closed unconditionally until verified official signing docs & credentials exist.
     return {
-      isValid: true,
+      isValid: false,
       provider: 'payflex',
-      orderReference,
-      providerTransactionId,
-      status: statusStr === 'SUCCESSFUL' ? 'SUCCESSFUL' : 'FAILED',
-      amountCents,
+      orderReference: String(rawPayload.orderReference ?? rawPayload.reference ?? ''),
+      providerTransactionId: String(rawPayload.transactionId ?? ''),
+      status: 'FAILED',
+      amountCents: 0,
       currency: 'ZAR',
-      signatureVerified: true,
-      rawPayload: data,
+      signatureVerified: false,
+      rawPayload,
+      error:
+        'Payflex webhook verification is disabled (fail-closed) pending merchant onboarding and official signing specification.',
     };
   }
 
   async processRefund(params: RefundParams): Promise<RefundResult> {
     return {
-      success: true,
-      refundReference: `PFX_REF_${Date.now()}`,
+      success: false,
+      refundReference: '',
       amountCents: params.amountCents,
-      status: 'COMPLETED',
+      status: 'FAILED',
+      requiresManualReview: true,
+      error:
+        'Payflex automated Refund API is not yet active. Process this refund manually in the Payflex merchant portal.',
     };
   }
 }
