@@ -1,6 +1,6 @@
 # MEVO TECH — Data Model Specification
 
-**Last Updated:** `2026-12-27`  
+**Last Updated:** `2026-12-27` (Batch 2 Commit `2b8f49e597a13d0699e0785086c5976861fb2ad5` CI Run `#232` / `52095517591` **`PASSED`**)  
 **Sources Inspected:** `src/types/index.ts`, `src/db/schema.ts`, `src/data/categories.ts`, `drizzle/0000_batch2_durable_schema.sql`, `drizzle/0001_category_expansion.sql`, `src/server/persistence/postgresStore.ts`, `firebase-blueprint.json`
 
 ---

@@ -1,5 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { AdminControlCentre } from './components/AdminControlCentre';
+import React, { Suspense, lazy, useEffect, useState, useCallback } from 'react';
 import { AuthProvider } from './context/AuthContext';
 import { CartProvider, useCart } from './context/CartContext';
 import { ComparisonProvider, useComparison } from './context/ComparisonContext';
@@ -7,22 +6,42 @@ import { PersonalizationProvider, usePersonalization } from './context/Personali
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { ProductCard } from './components/ProductCard';
-import { ProductPage } from './components/ProductPage';
-import { CustomerDashboard } from './components/CustomerDashboard';
 import { AuthModal } from './components/AuthModal';
 import { CartDrawer } from './components/CartDrawer';
 import { WishlistDrawer } from './components/WishlistDrawer';
-import { CheckoutModal } from './components/CheckoutModal';
-import { OrderTrackingView } from './components/OrderTrackingView';
-import { InfoPages } from './components/InfoPages';
 import { PromotionalBanner } from './components/PromotionalBanner';
-import { CategoryPage } from './components/CategoryPage';
-import { CategoriesHub } from './components/CategoriesHub';
 import { MevoPromoModal } from './components/MevoPromoModal';
-import { ProductComparisonModal } from './components/ProductComparisonModal';
 import { ProductComparisonDock } from './components/ProductComparisonDock';
 import { ComparisonToastNotification } from './components/ComparisonToastNotification';
 import { SponsoredAdCard } from './components/SponsoredAdCard';
+
+const AdminControlCentre = lazy(() =>
+  import('./components/AdminControlCentre').then((m) => ({ default: m.AdminControlCentre }))
+);
+const ProductPage = lazy(() =>
+  import('./components/ProductPage').then((m) => ({ default: m.ProductPage }))
+);
+const CustomerDashboard = lazy(() =>
+  import('./components/CustomerDashboard').then((m) => ({ default: m.CustomerDashboard }))
+);
+const CheckoutModal = lazy(() =>
+  import('./components/CheckoutModal').then((m) => ({ default: m.CheckoutModal }))
+);
+const OrderTrackingView = lazy(() =>
+  import('./components/OrderTrackingView').then((m) => ({ default: m.OrderTrackingView }))
+);
+const InfoPages = lazy(() =>
+  import('./components/InfoPages').then((m) => ({ default: m.InfoPages }))
+);
+const CategoryPage = lazy(() =>
+  import('./components/CategoryPage').then((m) => ({ default: m.CategoryPage }))
+);
+const CategoriesHub = lazy(() =>
+  import('./components/CategoriesHub').then((m) => ({ default: m.CategoriesHub }))
+);
+const ProductComparisonModal = lazy(() =>
+  import('./components/ProductComparisonModal').then((m) => ({ default: m.ProductComparisonModal }))
+);
 import { useAuth } from './context/AuthContext';
 import {
   CATEGORIES_DATA,
@@ -332,6 +351,13 @@ export function MainStore() {
 
       {/* Main Content Area */}
       <main className="flex-1">
+        <Suspense
+          fallback={
+            <div className="min-h-[40vh] flex items-center justify-center text-sm text-neutral-500">
+              Loading view…
+            </div>
+          }
+        >
         {/* VIEW: DEDICATED CATEGORY PAGE */}
         {isCategoryView && currentCategoryConfig && (
           <CategoryPage
@@ -818,6 +844,7 @@ export function MainStore() {
             onBackToStore={() => navigateToView('storefront')}
           />
         )}
+        </Suspense>
       </main>
 
       {/* Cart Drawer */}
@@ -833,11 +860,15 @@ export function MainStore() {
       />
 
       {/* Checkout Modal */}
-      <CheckoutModal
-        isOpen={isCheckoutOpen}
-        onClose={() => setIsCheckoutOpen(false)}
-        onOrderComplete={handleOrderCompleted}
-      />
+      {isCheckoutOpen && (
+        <Suspense fallback={null}>
+          <CheckoutModal
+            isOpen={isCheckoutOpen}
+            onClose={() => setIsCheckoutOpen(false)}
+            onOrderComplete={handleOrderCompleted}
+          />
+        </Suspense>
+      )}
 
       {/* Customer Authentication Modal with Checkout Continuation Flow */}
       <AuthModal onAuthSuccess={() => setIsCheckoutOpen(true)} />
@@ -851,12 +882,16 @@ export function MainStore() {
       />
 
       {/* Product Comparison Modal (Up to 3 products side-by-side) */}
-      <ProductComparisonModal
-        isOpen={isComparisonModalOpen}
-        onClose={() => setIsComparisonModalOpen(false)}
-        allProducts={products}
-        onSelectProduct={(p) => handleSelectProduct(p)}
-      />
+      {isComparisonModalOpen && (
+        <Suspense fallback={null}>
+          <ProductComparisonModal
+            isOpen={isComparisonModalOpen}
+            onClose={() => setIsComparisonModalOpen(false)}
+            allProducts={products}
+            onSelectProduct={(p) => handleSelectProduct(p)}
+          />
+        </Suspense>
+      )}
 
       {/* Product Comparison Persistent Floating Dock */}
       <ProductComparisonDock />
@@ -896,7 +931,19 @@ export function App() {
     };
   }, []);
 
-  if (isAdminRoute) return <AdminControlCentre />;
+  if (isAdminRoute) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-neutral-950 text-neutral-300 text-sm">
+            Loading Admin Control Centre…
+          </div>
+        }
+      >
+        <AdminControlCentre />
+      </Suspense>
+    );
+  }
 
   return (
     <AuthProvider>
