@@ -10,11 +10,17 @@ import {
   Menu,
   X,
   Laptop,
+  Smartphone,
+  Tv,
   Monitor,
   Cpu,
   Headphones,
+  Mic,
+  Car,
   HardDrive,
   Wifi,
+  Gamepad2,
+  Zap,
   Sparkles,
   ArrowRight,
   Lock,
@@ -50,11 +56,17 @@ interface HeaderProps {
 
 const ICON_MAP = {
   Laptop,
-  Monitor,
+  Smartphone,
+  Tv,
   Cpu,
+  Monitor,
   Headphones,
-  HardDrive,
+  Mic,
+  Car,
   Wifi,
+  Gamepad2,
+  HardDrive,
+  Zap,
 };
 
 export const Header: React.FC<HeaderProps> = ({
@@ -1038,15 +1050,15 @@ export const Header: React.FC<HeaderProps> = ({
                   <div
                     onMouseEnter={handleCategoriesEnter}
                     onMouseLeave={handleCategoriesLeave}
-                    className="absolute left-0 top-full pt-1.5 w-[460px] sm:w-[520px] max-w-[95vw] z-50 animate-in fade-in slide-in-from-top-1 duration-150"
+                    className="absolute left-0 top-full pt-1.5 w-[640px] lg:w-[700px] max-w-[95vw] z-50 animate-in fade-in slide-in-from-top-1 duration-150"
                   >
                     <div className="bg-white rounded-2xl shadow-2xl border border-orange-200/90 p-3 shadow-orange-500/10 grid grid-cols-1 sm:grid-cols-12 gap-3">
                       {/* Left: Department List */}
-                      <div className="sm:col-span-7 flex flex-col justify-between">
+                      <div className="sm:col-span-8 flex flex-col justify-between">
                         <div>
                           <div className="px-2 pb-2 border-b border-neutral-100 flex items-center justify-between">
                             <span className="text-[11px] font-bold text-neutral-900 uppercase tracking-wider">
-                              Hardware Departments
+                              Hardware Departments ({CATEGORIES_DATA.length})
                             </span>
                             <button
                               onClick={() => {
@@ -1060,7 +1072,7 @@ export const Header: React.FC<HeaderProps> = ({
                             </button>
                           </div>
 
-                          <div className="py-1 space-y-0.5">
+                          <div className="py-1.5 grid grid-cols-1 sm:grid-cols-2 gap-0.5 max-h-[380px] overflow-y-auto">
                             {CATEGORIES_DATA.map((cat) => {
                               const Icon = ICON_MAP[cat.iconName] || Sparkles;
                               const isActive = activeCategorySlug === cat.slug;
@@ -1072,18 +1084,18 @@ export const Header: React.FC<HeaderProps> = ({
                                     setShowCategoriesMenu(false);
                                     setIsCategoriesPinned(false);
                                   }}
-                                  className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs transition-all flex items-center justify-between group cursor-pointer ${
+                                  className={`w-full text-left px-2 py-1.5 rounded-xl text-xs transition-all flex items-center justify-between group cursor-pointer ${
                                     isActive
                                       ? 'bg-orange-50 text-orange-700 font-semibold border border-orange-200'
-                                      : 'text-neutral-700 hover:bg-orange-50/70 hover:border hover:border-orange-200'
+                                      : 'text-neutral-700 hover:bg-orange-50/70 border border-transparent hover:border-orange-200'
                                   }`}
                                 >
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
                                     <div className="w-6 h-6 rounded-lg bg-neutral-100 group-hover:bg-orange-100 text-neutral-600 group-hover:text-orange-700 flex items-center justify-center transition-colors shrink-0">
                                       <Icon className="w-3 h-3" />
                                     </div>
                                     <div className="min-w-0">
-                                      <p className="font-semibold text-neutral-900 group-hover:text-orange-600 transition-colors truncate text-xs">
+                                      <p className="font-semibold text-neutral-900 group-hover:text-orange-600 transition-colors truncate text-[11px]">
                                         {cat.shortName}
                                       </p>
                                     </div>
@@ -1110,7 +1122,7 @@ export const Header: React.FC<HeaderProps> = ({
                       </div>
 
                       {/* Right: Affiliate Partner Offer Spotlight (MaxBounty / Top Tech Affiliate) */}
-                      <div className="sm:col-span-5 bg-gradient-to-br from-neutral-950 via-orange-950 to-neutral-900 rounded-xl p-3 text-white flex flex-col justify-between border border-orange-500/30 relative overflow-hidden">
+                      <div className="sm:col-span-4 bg-gradient-to-br from-neutral-950 via-orange-950 to-neutral-900 rounded-xl p-3 text-white flex flex-col justify-between border border-orange-500/30 relative overflow-hidden">
                         <div className="relative z-10 space-y-1.5">
                           <div className="flex items-center justify-between">
                             <span className="text-[9px] font-mono font-bold uppercase tracking-wider bg-orange-500/30 text-orange-300 px-1.5 py-0.5 rounded border border-orange-400/30">

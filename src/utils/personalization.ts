@@ -12,6 +12,7 @@ import {
   TargetedThirdPartyAd,
   ThirdPartyAdOffer,
 } from '../types';
+import { canonicalizeCategory } from '../data/categories';
 
 export function isSafeHttpUrl(rawUrl: string | undefined | null): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
@@ -207,7 +208,7 @@ export const DEFAULT_SOFTWARE_SUPPORT_ADS: ThirdPartyAdOffer[] = [
     accentGradient: 'from-blue-950 via-neutral-900 to-black',
     accentBorder: 'border-blue-500/30',
     categoryTag: 'Cybersecurity Software',
-    targetCategories: ['Laptops & Notebooks', 'Networking & Smart Home', 'Desktops & Workstations'],
+    targetCategories: ['Computers & Laptops', 'Networking & Smart Home'],
     targetSignals: ['remote_work', 'security', 'high_spend'],
     priority: 10,
     commissionNote: 'Verified Software SaaS Partner',
@@ -227,7 +228,7 @@ export const DEFAULT_SOFTWARE_SUPPORT_ADS: ThirdPartyAdOffer[] = [
     accentGradient: 'from-rose-950 via-neutral-900 to-black',
     accentBorder: 'border-rose-500/30',
     categoryTag: 'Cloud Backup Software',
-    targetCategories: ['Storage Devices', 'Desktops & Workstations', 'Laptops & Notebooks'],
+    targetCategories: ['Storage, Cables & Accessories', 'Computers & Laptops'],
     targetSignals: ['creator', 'storage', 'backup'],
     priority: 9,
     commissionNote: 'Recurring Cloud SaaS Partner',
@@ -247,7 +248,7 @@ export const DEFAULT_SOFTWARE_SUPPORT_ADS: ThirdPartyAdOffer[] = [
     accentGradient: 'from-violet-950 via-neutral-900 to-black',
     accentBorder: 'border-violet-500/30',
     categoryTag: 'Color Calibration Software',
-    targetCategories: ['Monitors & Displays', 'Desktops & Workstations'],
+    targetCategories: ['Monitors & Displays', 'Computers & Laptops'],
     targetSignals: ['display_pro', 'creator'],
     priority: 9,
     commissionNote: 'Creator Software Partner',
@@ -267,7 +268,7 @@ export const DEFAULT_SOFTWARE_SUPPORT_ADS: ThirdPartyAdOffer[] = [
     accentGradient: 'from-emerald-950 via-neutral-900 to-black',
     accentBorder: 'border-emerald-500/30',
     categoryTag: 'Studio Audio Software',
-    targetCategories: ['Audio & Peripherals'],
+    targetCategories: ['Audio, Headphones & Peripherals', 'Audio & Studio Equipment'],
     targetSignals: ['audio_pro'],
     priority: 8,
     commissionNote: 'Audio Software Affiliate',
@@ -287,7 +288,7 @@ export const DEFAULT_SOFTWARE_SUPPORT_ADS: ThirdPartyAdOffer[] = [
     accentGradient: 'from-amber-950 via-neutral-900 to-black',
     accentBorder: 'border-amber-500/30',
     categoryTag: 'Managed IT Support',
-    targetCategories: ['Laptops & Notebooks', 'Desktops & Workstations', 'Monitors & Displays', 'Networking & Smart Home'],
+    targetCategories: ['Computers & Laptops', 'Monitors & Displays', 'Networking & Smart Home'],
     targetSignals: ['support', 'high_spend', 'ticket_history'],
     priority: 9,
     commissionNote: 'Priority Technical Support Plan',
@@ -307,7 +308,7 @@ export const DEFAULT_SOFTWARE_SUPPORT_ADS: ThirdPartyAdOffer[] = [
     accentGradient: 'from-slate-900 via-neutral-900 to-black',
     accentBorder: 'border-cyan-500/30',
     categoryTag: 'Cyber & Data Support',
-    targetCategories: ['Storage Devices', 'Networking & Smart Home', 'Laptops & Notebooks'],
+    targetCategories: ['Storage, Cables & Accessories', 'Networking & Smart Home', 'Computers & Laptops'],
     targetSignals: ['backup', 'ticket_history', 'abandonment_risk'],
     priority: 8,
     commissionNote: 'Enterprise Support Partner',
@@ -343,7 +344,7 @@ export function computeCustomerTendencyProfile(input: ComputeTendencyInput): Cus
 
   const bumpCategory = (category: string | undefined, weight: number, signal: string) => {
     if (!category || !category.trim()) return;
-    const key = category.trim();
+    const key = canonicalizeCategory(category);
     const existing = categoryScores.get(key) || { score: 0, signals: new Set<string>() };
     existing.score += weight;
     existing.signals.add(signal);
@@ -465,6 +466,7 @@ export function computeCustomerTendencyProfile(input: ComputeTendencyInput): Cus
             if (
               p.name.toLowerCase().includes(qLower) ||
               p.category.toLowerCase().includes(qLower) ||
+              (p.subCategory || '').toLowerCase().includes(qLower) ||
               p.tagline.toLowerCase().includes(qLower)
             ) {
               bumpCategory(p.category, 9, `Searched "${cleanQ}"`);
@@ -722,7 +724,7 @@ export function buildTailoredExperience(input: BuildTailoredExperienceInput): Ta
       title: 'Precision Computing & Pro Studio Deals Tailored to You',
       subtitle: `Apply code ${tailoredVoucher?.code || 'MEVO150'} for instant savings on Sandton-stocked hardware.`,
       ctaText: 'Browse All Departments',
-      targetCategory: 'Laptops & Notebooks',
+      targetCategory: 'Computers & Laptops',
       recommendedCouponCode: tailoredVoucher?.code || 'MEVO150',
       discountBadgeText: 'R150 OFF',
     };
@@ -738,17 +740,22 @@ export function buildTailoredExperience(input: BuildTailoredExperienceInput): Ta
       let matchScore = offer.priority || 5;
       const matchedCategories: string[] = [];
 
+      const normalizedTargets = new Set(offer.targetCategories.map((c) => canonicalizeCategory(c)));
       for (const aff of tendencies.topCategories) {
-        if (offer.targetCategories.includes(aff.category)) {
+        const canonicalAff = canonicalizeCategory(aff.category);
+        if (normalizedTargets.has(canonicalAff)) {
           matchScore += Math.min(60, aff.score);
-          matchedCategories.push(aff.category);
+          matchedCategories.push(canonicalAff);
         }
       }
 
-      if (input.contextCategory && offer.targetCategories.includes(input.contextCategory)) {
-        matchScore += 35;
-        if (!matchedCategories.includes(input.contextCategory)) {
-          matchedCategories.unshift(input.contextCategory);
+      if (input.contextCategory) {
+        const canonicalCtx = canonicalizeCategory(input.contextCategory);
+        if (normalizedTargets.has(canonicalCtx)) {
+          matchScore += 35;
+          if (!matchedCategories.includes(canonicalCtx)) {
+            matchedCategories.unshift(canonicalCtx);
+          }
         }
       }
 

@@ -813,6 +813,7 @@ export const api = {
     sku: string;
     brand: string;
     category: string;
+    subCategory?: string;
     tagline?: string;
     description?: string;
     priceCents: number;

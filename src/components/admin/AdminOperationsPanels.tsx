@@ -41,16 +41,10 @@ import {
   ThirdPartyAdOfferType,
 } from '../../types';
 import { formatAdminZAR } from '../../utils/adminMetrics';
+import { APPROVED_CATEGORY_NAMES } from '../../data/categories';
 import { SponsoredAdCard } from '../SponsoredAdCard';
 
-const STORE_HARDWARE_CATEGORIES = [
-  'Laptops & Notebooks',
-  'Monitors & Displays',
-  'Desktops & Workstations',
-  'Audio & Peripherals',
-  'Storage Devices',
-  'Networking & Smart Home',
-];
+const STORE_HARDWARE_CATEGORIES = [...APPROVED_CATEGORY_NAMES];
 
 export function CustomersPanel({
   initialSelectedCustomerId,
@@ -1377,7 +1371,7 @@ export function PromotionsPanel({
   const [adCtaText, setAdCtaText] = useState('Start Software Trial');
   const [adTargetUrl, setAdTargetUrl] = useState('https://example.com/partner-software');
   const [adPriority, setAdPriority] = useState('8');
-  const [adTargetCategories, setAdTargetCategories] = useState<string[]>(['Laptops & Notebooks', 'Desktops & Workstations']);
+  const [adTargetCategories, setAdTargetCategories] = useState<string[]>(['Computers & Laptops']);
 
   const loadPromos = async () => {
     setLoading(true);

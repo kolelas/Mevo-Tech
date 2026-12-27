@@ -24,7 +24,12 @@ import { ProductComparisonDock } from './components/ProductComparisonDock';
 import { ComparisonToastNotification } from './components/ComparisonToastNotification';
 import { SponsoredAdCard } from './components/SponsoredAdCard';
 import { useAuth } from './context/AuthContext';
-import { CATEGORIES_DATA, getCategoryBySlug, getCategoryByDbName } from './data/categories';
+import {
+  CATEGORIES_DATA,
+  canonicalizeCategory,
+  getCategoryByDbName,
+  resolveCategorySlug,
+} from './data/categories';
 import { api } from './services/api';
 import { Order, Product } from './types';
 import {
@@ -33,11 +38,16 @@ import {
   Sparkles,
   Filter,
   Laptop,
+  Smartphone,
+  Tv,
   Monitor,
   Cpu,
   Headphones,
+  Mic,
+  Car,
   HardDrive,
   Wifi,
+  Gamepad2,
   Package,
   Flame,
   Clock,
@@ -48,11 +58,17 @@ import {
 
 const ICON_MAP = {
   Laptop,
-  Monitor,
+  Smartphone,
+  Tv,
   Cpu,
+  Monitor,
   Headphones,
-  HardDrive,
+  Mic,
+  Car,
   Wifi,
+  Gamepad2,
+  HardDrive,
+  Zap,
 };
 
 export function MainStore() {
@@ -133,8 +149,9 @@ export function MainStore() {
       }
       if (hash.startsWith('category=')) {
         const slug = hash.split('=')[1];
-        if (getCategoryBySlug(slug)) {
-          setCurrentView(`category_${slug}`);
+        const resolved = resolveCategorySlug(slug);
+        if (resolved) {
+          setCurrentView(`category_${resolved.slug}`);
           return;
         }
       }
@@ -204,11 +221,12 @@ export function MainStore() {
   }, []);
 
   const navigateToCategory = useCallback((slug: string) => {
-    const config = getCategoryBySlug(slug);
+    const config = resolveCategorySlug(slug);
+    const targetSlug = config?.slug || slug;
     if (config) {
       trackEvent({ type: 'category_view', category: config.dbCategory });
     }
-    navigateToView(`category_${slug}`);
+    navigateToView(`category_${targetSlug}`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [navigateToView, trackEvent]);
 
@@ -249,12 +267,12 @@ export function MainStore() {
   // Check if current view is a dedicated Category page
   const isCategoryView = currentView.startsWith('category_');
   const currentCategorySlug = isCategoryView ? currentView.replace('category_', '') : null;
-  const currentCategoryConfig = currentCategorySlug ? getCategoryBySlug(currentCategorySlug) : undefined;
+  const currentCategoryConfig = currentCategorySlug ? resolveCategorySlug(currentCategorySlug) : undefined;
 
   // Products for the current dedicated category page
   const categoryProducts = currentCategoryConfig
     ? products.filter(
-        (p) => p.category.toLowerCase() === currentCategoryConfig.dbCategory.toLowerCase()
+        (p) => canonicalizeCategory(p.category).toLowerCase() === currentCategoryConfig.dbCategory.toLowerCase()
       )
     : [];
 
@@ -341,7 +359,7 @@ export function MainStore() {
             {/* Real-time Seasonal Sales & Flash Deals Banner with direct category page routing */}
             <PromotionalBanner
               onSelectCategory={(catName) => {
-                const config = getCategoryByDbName(catName) || getCategoryBySlug(catName);
+                const config = getCategoryByDbName(catName) || resolveCategorySlug(catName);
                 if (config) {
                   navigateToCategory(config.slug);
                 }
@@ -379,10 +397,10 @@ export function MainStore() {
                     </button>
 
                     <button
-                      onClick={() => navigateToCategory('laptops-notebooks')}
+                      onClick={() => navigateToCategory('computers-laptops')}
                       className="px-6 py-3.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors border border-neutral-700"
                     >
-                      Laptops Page
+                      Computers & Laptops
                     </button>
 
                     <button
@@ -474,12 +492,12 @@ export function MainStore() {
                   </button>
                 </div>
 
-                {/* 6 Category Tiles Grid */}
+                {/* 12 Category Tiles Grid */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
                   {CATEGORIES_DATA.map((cat) => {
                     const Icon = ICON_MAP[cat.iconName] || Package;
                     const catCount = products.filter(
-                      (p) => p.category.toLowerCase() === cat.dbCategory.toLowerCase()
+                      (p) => canonicalizeCategory(p.category).toLowerCase() === cat.dbCategory.toLowerCase()
                     ).length;
 
                     return (

@@ -18,6 +18,11 @@ import {
   StockReservation,
 } from '../../types';
 import { formatAdminZAR } from '../../utils/adminMetrics';
+import {
+  CATEGORIES_DATA,
+  canonicalizeCategory,
+  getSubCategoriesForCategory,
+} from '../../data/categories';
 import { AdminProductDetailView } from './AdminProductDetailView';
 
 const ALLOWED_NEXT_ORDER_STATUSES: Record<OrderStatus, OrderStatus[]> = {
@@ -387,14 +392,19 @@ export function ProductsPanel({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [showCreate, setShowCreate] = useState(Boolean(initialCreateOpen));
   const [selectedProductId, setSelectedProductId] = useState<string | null>(initialSelectedProductId || null);
   const [editingId, setEditingId] = useState<string | null>(null);
 
+  const defaultCategory = CATEGORIES_DATA[0]?.dbCategory || 'Computers & Laptops';
   const [newName, setNewName] = useState('');
   const [newSku, setNewSku] = useState('');
   const [newBrand, setNewBrand] = useState('Mevo Tech');
-  const [newCategory, setNewCategory] = useState('Laptops & Workstations');
+  const [newCategory, setNewCategory] = useState(defaultCategory);
+  const [newSubCategory, setNewSubCategory] = useState(
+    () => getSubCategoriesForCategory(defaultCategory)[0] || ''
+  );
   const [newPriceRands, setNewPriceRands] = useState('14999');
   const [newStockQty, setNewStockQty] = useState('12');
   const [newTagline, setNewTagline] = useState('');
@@ -443,6 +453,7 @@ export function ProductsPanel({
         sku: newSku,
         brand: newBrand,
         category: newCategory,
+        subCategory: newSubCategory || undefined,
         tagline: newTagline,
         priceCents,
         onHandQuantity: Number(newStockQty) || 0,
@@ -497,9 +508,15 @@ export function ProductsPanel({
     }
   };
 
-  const visible = products.filter((p) =>
-    `${p.name} ${p.sku} ${p.brand} ${p.category}`.toLowerCase().includes(search.trim().toLowerCase())
-  );
+  const visible = products.filter((p) => {
+    const matchesCategory =
+      categoryFilter === 'ALL' ||
+      canonicalizeCategory(p.category).toLowerCase() === categoryFilter.toLowerCase();
+    const matchesSearch = `${p.name} ${p.sku} ${p.brand} ${p.category} ${p.subCategory || ''}`
+      .toLowerCase()
+      .includes(search.trim().toLowerCase());
+    return matchesCategory && matchesSearch;
+  });
 
   const selectedProduct = selectedProductId
     ? products.find((p) => p.id === selectedProductId) || null
@@ -544,6 +561,20 @@ export function ProductsPanel({
             className="rounded-xl border px-3 py-2 text-xs outline-none"
             style={{ borderColor: 'var(--line)', background: 'var(--soft)' }}
           />
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            aria-label="Filter products by category"
+            className="rounded-xl border px-3 py-2 text-xs outline-none"
+            style={{ borderColor: 'var(--line)', background: 'var(--soft)' }}
+          >
+            <option value="ALL">All Categories ({CATEGORIES_DATA.length})</option>
+            {CATEGORIES_DATA.map((cat) => (
+              <option key={cat.id} value={cat.dbCategory}>
+                {cat.dbCategory}
+              </option>
+            ))}
+          </select>
           <button
             type="button"
             onClick={() => setShowCreate((v) => !v)}
@@ -603,15 +634,36 @@ export function ProductsPanel({
             <select
               id="prod-cat"
               value={newCategory}
-              onChange={(e) => setNewCategory(e.target.value)}
+              onChange={(e) => {
+                const nextCat = e.target.value;
+                setNewCategory(nextCat);
+                const subs = getSubCategoriesForCategory(nextCat);
+                setNewSubCategory(subs[0] || '');
+              }}
               className="w-full rounded-xl border px-3 py-2 text-xs outline-none"
               style={{ borderColor: 'var(--line)', background: 'var(--soft)' }}
             >
-              <option>Laptops & Workstations</option>
-              <option>Pro Audio & Studio</option>
-              <option>Smartphones & Tablets</option>
-              <option>Gaming & Monitors</option>
-              <option>Accessories & Power</option>
+              {CATEGORIES_DATA.map((cat) => (
+                <option key={cat.id} value={cat.dbCategory}>
+                  {cat.dbCategory}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1" htmlFor="prod-subcat">Sub-category</label>
+            <select
+              id="prod-subcat"
+              value={newSubCategory}
+              onChange={(e) => setNewSubCategory(e.target.value)}
+              className="w-full rounded-xl border px-3 py-2 text-xs outline-none"
+              style={{ borderColor: 'var(--line)', background: 'var(--soft)' }}
+            >
+              {getSubCategoriesForCategory(newCategory).map((sub) => (
+                <option key={sub} value={sub}>
+                  {sub}
+                </option>
+              ))}
             </select>
           </div>
           <div>

@@ -86,13 +86,14 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
           <div>
             <h5 className="text-xs font-bold text-white uppercase tracking-wider mb-3">Shop Categories</h5>
             <ul className="text-xs text-neutral-400 space-y-2">
-              <li><button onClick={() => onNavigate('category_laptops-notebooks')} className="hover:text-orange-400 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.7)] transition-all">Laptops & Workstations</button></li>
-              <li><button onClick={() => onNavigate('category_monitors-displays')} className="hover:text-orange-400 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.7)] transition-all">Curved OLED Displays</button></li>
-              <li><button onClick={() => onNavigate('category_desktops-workstations')} className="hover:text-orange-400 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.7)] transition-all">Custom Desktop Rigs</button></li>
-              <li><button onClick={() => onNavigate('category_audio-peripherals')} className="hover:text-orange-400 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.7)] transition-all">Audiophile Headsets</button></li>
-              <li><button onClick={() => onNavigate('category_storage-devices')} className="hover:text-orange-400 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.7)] transition-all">Gen5 NVMe Storage</button></li>
-              <li><button onClick={() => onNavigate('category_networking-smart-home')} className="hover:text-orange-400 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.7)] transition-all">WiFi 7 Mesh Networking</button></li>
-              <li><button onClick={() => onNavigate('categories_hub')} className="text-orange-400 font-semibold hover:text-orange-300 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.8)] transition-all">All Departments Hub →</button></li>
+              <li><button onClick={() => onNavigate('category_computers-laptops')} className="hover:text-orange-400 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.7)] transition-all">Computers & Laptops</button></li>
+              <li><button onClick={() => onNavigate('category_monitors-displays')} className="hover:text-orange-400 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.7)] transition-all">Monitors & Displays</button></li>
+              <li><button onClick={() => onNavigate('category_audio-headphones-peripherals')} className="hover:text-orange-400 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.7)] transition-all">Headphones & Peripherals</button></li>
+              <li><button onClick={() => onNavigate('category_audio-studio-equipment')} className="hover:text-orange-400 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.7)] transition-all">Audio & Studio Equipment</button></li>
+              <li><button onClick={() => onNavigate('category_car-audio-automotive-electronics')} className="hover:text-orange-400 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.7)] transition-all">Car Audio & Automotive</button></li>
+              <li><button onClick={() => onNavigate('category_storage-cables-accessories')} className="hover:text-orange-400 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.7)] transition-all">Storage, Cables & Docks</button></li>
+              <li><button onClick={() => onNavigate('category_networking-smart-home')} className="hover:text-orange-400 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.7)] transition-all">Networking & Smart Home</button></li>
+              <li><button onClick={() => onNavigate('categories_hub')} className="text-orange-400 font-semibold hover:text-orange-300 hover:drop-shadow-[0_0_8px_rgba(234, 88, 12,0.8)] transition-all">All 12 Departments Hub →</button></li>
             </ul>
           </div>
 

@@ -1,4 +1,5 @@
 import { Order, Product } from '../types';
+import { canonicalizeCategory } from '../data/categories';
 
 export interface TimeSeriesPoint {
   label: string;
@@ -139,12 +140,13 @@ export function computeSalesByCategory(
 ): Array<{ category: string; revenueCents: number; unitsSold: number; sharePercent: number }> {
   const productMap = new Map(products.map((p) => [p.id, p]));
   const catStats = new Map<string, { revenueCents: number; unitsSold: number }>();
-  const distinctCatalogCategories = Array.from(new Set(products.map((p) => p.category)));
+  const distinctCatalogCategories = Array.from(new Set(products.map((p) => canonicalizeCategory(p.category))));
 
   for (const order of orders) {
     if (!PAID_LIKE_STATUSES.has(order.status)) continue;
     for (const item of order.items || []) {
-      const cat = productMap.get(item.productId)?.category || 'General Hardware';
+      const rawCat = productMap.get(item.productId)?.category;
+      const cat = rawCat ? canonicalizeCategory(rawCat) : 'Unclassified';
       const prev = catStats.get(cat) || { revenueCents: 0, unitsSold: 0 };
       prev.unitsSold += item.quantity || 1;
       prev.revenueCents += item.totalCents || item.unitPriceCents * (item.quantity || 1);

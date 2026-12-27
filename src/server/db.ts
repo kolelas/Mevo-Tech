@@ -46,6 +46,14 @@ import {
   isSafeHttpUrl,
   validateThirdPartyAdOffer,
 } from '../utils/personalization';
+import {
+  APPROVED_CATEGORY_NAMES,
+  canonicalizeCategory,
+  getCategoryByDbName,
+  isValidCategory,
+  isValidSubCategory,
+  normalizeSubCategory,
+} from '../data/categories';
 import { canTransitionOrderStatus } from '../utils/calculations';
 import {
   buildSafeCsvReport,
@@ -578,7 +586,7 @@ class Database {
         title: 'Spring Creator & Pro Workstation Upgrade',
         subtitle: 'Save up to R 4,000 on StudioBook laptops and 34" Curved OLED displays with immediate Sandton dispatch. Use code MEVOSPRING for an extra 10% off.',
         ctaText: 'Shop Creator Deals',
-        targetCategory: 'Laptops & Notebooks',
+        targetCategory: 'Computers & Laptops',
         discountCode: 'MEVOSPRING',
         discountPercent: 10,
         endsAt,
@@ -591,7 +599,7 @@ class Database {
         title: 'Audiophile Planar Headsets & CNC Mechanical Keyboards',
         subtitle: 'Aeon Elite ANC headphones and custom gasket mechanical gear in stock. Split into 4x interest-free instalments with Payflex.',
         ctaText: 'Explore Audio & Gear',
-        targetCategory: 'Audio & Peripherals',
+        targetCategory: 'Audio, Headphones & Peripherals',
         endsAt: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(),
         isActive: true,
         theme: 'charcoal',
@@ -613,8 +621,8 @@ class Database {
         name: 'Mevo StudioBook Pro 16',
         sku: 'MEV-NB-16PRO',
         brand: 'Mevo Precision',
-        category: 'Laptops & Notebooks',
-        subCategory: 'Creator & Workstation',
+        category: 'Computers & Laptops',
+        subCategory: 'Creator & Mobile Workstations',
         tagline: 'Aerospace-grade aluminum 16-inch workstation with 3.2K 120Hz OLED display',
         description: 'Engineered in precision CNC aluminum, the StudioBook Pro 16 packs the flagship Intel Core Ultra 9 processor, 32GB LPDDR5X RAM, and 1TB NVMe PCIe 4.0 storage. Features factory color-calibrated 100% DCI-P3 OLED panel, glass precision haptic touchpad, and 90Wh all-day battery with 140W USB-C GaN fast charging.',
         priceCents: 3899900, // R 38,999.00
@@ -672,7 +680,7 @@ class Database {
         sku: 'MEV-MON-34OLED',
         brand: 'Lumina Display',
         category: 'Monitors & Displays',
-        subCategory: 'Curved OLED',
+        subCategory: 'Curved OLED Displays',
         tagline: '3440x1440 UWQHD 175Hz 0.03ms QD-OLED with factory calibration',
         description: 'Immerse yourself in infinite contrast and ultra-fast 0.03ms response times with Quantum Dot OLED technology. Equipped with 1800R curvature, 99.3% DCI-P3 color gamut, Delta E < 1 factory calibration report, USB-C 90W Power Delivery, and integrated KVM switch.',
         priceCents: 2199900, // R 21,999.00
@@ -702,8 +710,8 @@ class Database {
         name: 'Apex Station Pro Custom Workstation',
         sku: 'MEV-PC-APEXPRO',
         brand: 'Mevo Precision',
-        category: 'Desktops & Workstations',
-        subCategory: 'High Performance',
+        category: 'Computers & Laptops',
+        subCategory: 'Custom Precision Workstations',
         tagline: 'Liquid-cooled AMD Ryzen 9 7950X, RTX 4080 Super, 64GB DDR5',
         description: 'Built by Mevo Tech master technicians in Johannesburg. Each system undergoes a rigorous 48-hour thermal and stability benchmark prior to dispatch. Encased in a brushed aluminum and tinted tempered glass chassis with dual 360mm custom liquid cooling loops.',
         priceCents: 5899900, // R 58,999.00
@@ -735,8 +743,8 @@ class Database {
         name: 'Aeon Elite Wireless ANC Headphones',
         sku: 'MEV-AUD-AEON',
         brand: 'Aeon Acoustics',
-        category: 'Audio & Peripherals',
-        subCategory: 'Over-Ear Headphones',
+        category: 'Audio, Headphones & Peripherals',
+        subCategory: 'Wireless ANC Headphones',
         tagline: 'Audiophile planar-magnetic precision with 45dB hybrid adaptive noise cancelling',
         description: 'Precision engineered for discerning listeners and audio production. Features custom 40mm beryllium diaphragm drivers, Sony LDAC high-resolution wireless streaming, memory foam protein leather earcups, and crystal-clear beamforming microphone array for conference calls.',
         priceCents: 649900, // R 6,499.00
@@ -767,8 +775,8 @@ class Database {
         name: 'Nova Pro CNC Wireless Mechanical Keyboard',
         sku: 'MEV-KB-NOVAPRO',
         brand: 'Nova Gear',
-        category: 'Audio & Peripherals',
-        subCategory: 'Keyboards',
+        category: 'Audio, Headphones & Peripherals',
+        subCategory: 'Mechanical Keyboards',
         tagline: 'Gasket-mounted CNC aluminum 75% mechanical keyboard with hot-swappable switches',
         description: 'Custom acoustic dampening foam, factory lubed tactile switches, PBT double-shot keycaps, and triple connectivity (Bluetooth 5.2, 2.4GHz wireless dongle, and USB-C). Compatible with macOS and Windows.',
         priceCents: 329900, // R 3,299.00
@@ -796,8 +804,8 @@ class Database {
         name: 'TeraSync Gen5 4TB NVMe M.2 SSD',
         sku: 'MEV-SSD-4TBG5',
         brand: 'TeraSync',
-        category: 'Storage Devices',
-        subCategory: 'Internal SSDs',
+        category: 'Storage, Cables & Accessories',
+        subCategory: 'Internal PCIe NVMe SSDs',
         tagline: 'Next-gen PCIe 5.0 speed up to 14,000 MB/s sequential read with graphene heat spreader',
         description: 'Unleash peak sustained read and write throughput for 8K video editing, heavy gaming, and AI data models. Engineered with 232-layer 3D TLC NAND and dedicated Phison E26 controller.',
         priceCents: 899900, // R 8,999.00
@@ -825,8 +833,8 @@ class Database {
         name: 'TeraSync Rugged Extreme 2TB Portable USB4 SSD',
         sku: 'MEV-SSD-2TBEXT',
         brand: 'TeraSync',
-        category: 'Storage Devices',
-        subCategory: 'External & Portable SSDs',
+        category: 'Storage, Cables & Accessories',
+        subCategory: 'Rugged Portable SSDs & Hard Drives',
         tagline: 'Up to 3,800 MB/s USB4 / Thunderbolt speeds with IP67 dust & drop-proof armor',
         description: 'Designed for on-location South African documentary filmmakers and photographers. Encased in shock-absorbing elastomer with IP67 water, dust, and 3-meter drop resistance. Works natively across Mac, Windows, iPadOS, and Android.',
         priceCents: 549900, // R 5,499.00
@@ -855,7 +863,7 @@ class Database {
         sku: 'MEV-NET-AURORA7',
         brand: 'Aurora Systems',
         category: 'Networking & Smart Home',
-        subCategory: 'Routers & Mesh',
+        subCategory: 'WiFi 7 & WiFi 6 Routers',
         tagline: '19 Gbps combined tri-band WiFi 7 with dual 10GbE multi-gigabit ethernet ports',
         description: 'Future-proof your South African fiber connection. Supports 320MHz ultra-wide channels, Multi-Link Operation (MLO), up to 250 connected devices, and comprehensive built-in parental and network security.',
         priceCents: 949900, // R 9,499.00
@@ -883,7 +891,7 @@ class Database {
         name: 'Mevo AeroBook Ultra 14',
         sku: 'MEV-NB-14AERO',
         brand: 'Mevo Precision',
-        category: 'Laptops & Notebooks',
+        category: 'Computers & Laptops',
         subCategory: 'Ultrabooks & Portables',
         tagline: '1.08kg Carbon-magnesium ultralight with Intel Core Ultra 7 and 2.8K 120Hz OLED',
         description: 'Engineered for executive mobility and remote work across South Africa. Features a featherlight magnesium-carbon chassis, 18-hour real-world battery life, 65W GaN fast charger, and anti-glare 2.8K 120Hz OLED screen.',
@@ -916,7 +924,7 @@ class Database {
         sku: 'MEV-MON-27CM',
         brand: 'Lumina Display',
         category: 'Monitors & Displays',
-        subCategory: 'Color-Critical Displays',
+        subCategory: 'Color-Critical Creator Monitors',
         tagline: '3840x2160 IPS Black with 2000:1 contrast, 99% AdobeRGB & 96W USB-C PD',
         description: 'The definitive reference monitor for South African graphic designers, photographers, and video editors. IPS Black technology delivers double the contrast ratio of traditional IPS panels. Equipped with built-in motorized colorimeter for automated hardware calibration.',
         priceCents: 1449900, // R 14,499.00
@@ -944,8 +952,8 @@ class Database {
         name: 'Apex Studio Mini AI Workstation',
         sku: 'MEV-PC-APEXMINI',
         brand: 'Mevo Precision',
-        category: 'Desktops & Workstations',
-        subCategory: 'Compact Workstations',
+        category: 'Computers & Laptops',
+        subCategory: 'Mini PCs & SFF Systems',
         tagline: '12-Litre Small Form Factor powerhouse: Ryzen 7 7800X3D, RTX 4070 Super, 32GB DDR5',
         description: 'Engineered for compact desk setups without compromising compute throughput. Features a custom ventilated sandblasted aluminum chassis, whisper-quiet magnetic levitation cooling fans, and front-accessible 40Gbps USB4 ports.',
         priceCents: 3699900, // R 36,999.00
@@ -993,6 +1001,7 @@ class Database {
 
   getProducts(filters?: {
     category?: string;
+    subCategory?: string;
     search?: string;
     minPriceCents?: number;
     maxPriceCents?: number;
@@ -1006,9 +1015,20 @@ class Database {
       list = list.filter((p) => p.isActive);
     }
 
-    if (filters?.category && filters.category !== 'all') {
-      const catLower = filters.category.toLowerCase();
-      list = list.filter((p) => p.category.toLowerCase().includes(catLower));
+    if (filters?.category && filters.category.trim().toLowerCase() !== 'all') {
+      const matchedCat = getCategoryByDbName(filters.category);
+      if (matchedCat) {
+        const canonical = matchedCat.dbCategory.toLowerCase();
+        list = list.filter((p) => canonicalizeCategory(p.category).toLowerCase() === canonical);
+      } else {
+        const catLower = filters.category.trim().toLowerCase();
+        list = list.filter((p) => p.category.toLowerCase().includes(catLower));
+      }
+    }
+
+    if (filters?.subCategory && !filters.subCategory.trim().toLowerCase().startsWith('all')) {
+      const subLower = filters.subCategory.trim().toLowerCase();
+      list = list.filter((p) => (p.subCategory || '').toLowerCase() === subLower);
     }
 
     if (filters?.brand) {
@@ -1031,7 +1051,8 @@ class Database {
           p.brand.toLowerCase().includes(q) ||
           p.sku.toLowerCase().includes(q) ||
           p.tagline.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q)
+          p.category.toLowerCase().includes(q) ||
+          (p.subCategory || '').toLowerCase().includes(q)
       );
     }
 
@@ -3822,26 +3843,50 @@ class Database {
       tagline: string;
       description: string;
       priceCents: number;
-      promotionalPriceCents?: number;
+      promotionalPriceCents?: number | null;
       costPriceCents?: number;
       onHandQuantity: number;
       lowStockThreshold?: number;
       primaryImage?: string;
+      images?: string[];
+      specifications?: ProductSpecification[];
+      variants?: (Omit<ProductVariant, 'id' | 'promotionalPriceCents'> & {
+        id?: string;
+        promotionalPriceCents?: number | null;
+      })[];
       warrantyPeriodMonths?: number;
       placementSlot?: ProductPlacementSlot;
       isFeatured?: boolean;
       isNewArrival?: boolean;
+      isPinnedToTop?: boolean;
     },
     actor: string
   ): { success: boolean; statusCode?: number; product?: Product; error?: string } {
     const cleanName = (params.name || '').trim();
     const cleanSku = (params.sku || '').trim().toUpperCase();
     const cleanBrand = (params.brand || '').trim();
-    const cleanCategory = (params.category || '').trim();
+    const rawCategory = (params.category || '').trim();
 
-    if (!cleanName || !cleanSku || !cleanBrand || !cleanCategory) {
+    if (!cleanName || !cleanSku || !cleanBrand || !rawCategory) {
       return { success: false, statusCode: 400, error: 'Name, SKU, brand, and category are required.' };
     }
+    if (!isValidCategory(rawCategory)) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: `Invalid category "${rawCategory}". Allowed: ${APPROVED_CATEGORY_NAMES.join(', ')}`,
+      };
+    }
+    const cleanCategory = canonicalizeCategory(rawCategory);
+    if (params.subCategory && params.subCategory.trim() && !isValidSubCategory(cleanCategory, params.subCategory)) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: `Sub-category "${params.subCategory}" is not valid for category "${cleanCategory}".`,
+      };
+    }
+    const cleanSubCategory = normalizeSubCategory(cleanCategory, params.subCategory);
+
     if (!Number.isFinite(params.priceCents) || params.priceCents <= 0) {
       return { success: false, statusCode: 400, error: 'Price must be greater than zero cents.' };
     }
@@ -3863,6 +3908,41 @@ class Database {
       params.primaryImage && /^(\/|https?:\/\/)/.test(params.primaryImage.trim())
         ? params.primaryImage.trim()
         : '/src/assets/images/product_laptop_pro_1793053698062.jpg';
+    const extraImages = Array.isArray(params.images)
+      ? params.images.map((img) => String(img || '').trim()).filter((img) => img.length > 0 && /^(\/|https?:\/\/)/.test(img))
+      : [];
+    const safeImages = Array.from(new Set([safeImg, ...extraImages]));
+    const specs: ProductSpecification[] =
+      Array.isArray(params.specifications) && params.specifications.length > 0
+        ? params.specifications
+            .map((s) => ({
+              group: String(s.group || 'General').trim() || 'General',
+              name: String(s.name || '').trim(),
+              value: String(s.value || '').trim(),
+            }))
+            .filter((s) => s.name && s.value)
+        : [
+            { group: 'General', name: 'SKU', value: cleanSku },
+            { group: 'General', name: 'Brand', value: cleanBrand },
+          ];
+    const safeVariants: ProductVariant[] = Array.isArray(params.variants)
+      ? params.variants
+          .filter((v) => v.sku?.trim() && v.title?.trim())
+          .map((v, i) => ({
+            id: v.id?.trim() || `var_${id}_${i}`,
+            sku: v.sku.trim().toUpperCase(),
+            title: v.title.trim(),
+            attributeName: (v.attributeName || 'Option').trim(),
+            attributeValue: (v.attributeValue || v.title).trim(),
+            priceCents: Math.round(v.priceCents),
+            promotionalPriceCents:
+              v.promotionalPriceCents && v.promotionalPriceCents > 0
+                ? Math.round(v.promotionalPriceCents)
+                : undefined,
+            onHandQuantity: Math.max(0, Math.round(v.onHandQuantity || 0)),
+            reservedQuantity: Math.max(0, Math.round(v.reservedQuantity || 0)),
+          }))
+      : [];
 
     const product: Product = {
       id,
@@ -3871,7 +3951,7 @@ class Database {
       sku: cleanSku,
       brand: cleanBrand,
       category: cleanCategory,
-      subCategory: params.subCategory?.trim() || 'Hardware',
+      subCategory: cleanSubCategory,
       tagline: (params.tagline || `${cleanBrand} performance hardware`).trim(),
       description: (params.description || `${cleanName} distributed locally by Mevo Tech Sandton Depot.`).trim(),
       priceCents: Math.round(params.priceCents),
@@ -3880,20 +3960,18 @@ class Database {
           ? Math.round(params.promotionalPriceCents)
           : undefined,
       costPriceCents: Math.round(params.costPriceCents && params.costPriceCents > 0 ? params.costPriceCents : params.priceCents * 0.72),
-      primaryImage: safeImg,
-      images: [safeImg],
-      specifications: [
-        { group: 'General', name: 'SKU', value: cleanSku },
-        { group: 'General', name: 'Brand', value: cleanBrand },
-      ],
-      variants: [],
-      onHandQuantity: onHand,
+      primaryImage: safeImages[0],
+      images: safeImages,
+      specifications: specs,
+      variants: safeVariants,
+      onHandQuantity: safeVariants.length > 0 ? safeVariants.reduce((sum, v) => sum + v.onHandQuantity, 0) : onHand,
       reservedQuantity: 0,
       lowStockThreshold: Math.max(1, Math.round(params.lowStockThreshold || 3)),
       isActive: true,
       isFeatured: Boolean(params.isFeatured),
       isNewArrival: params.isNewArrival ?? true,
       placementSlot: params.placementSlot || 'standard',
+      isPinnedToTop: Boolean(params.isPinnedToTop),
       warrantyPeriodMonths: Math.max(6, Math.round(params.warrantyPeriodMonths || 24)),
       createdAt: now,
       updatedAt: now,
@@ -3933,7 +4011,7 @@ class Database {
       name: string;
       sku: string;
       brand: string;
-      subCategory: string;
+      subCategory: string | null;
       tagline: string;
       description: string;
       category: string;
@@ -3945,7 +4023,10 @@ class Database {
       primaryImage: string;
       images: string[];
       specifications: ProductSpecification[];
-      variants: ProductVariant[];
+      variants: (Omit<ProductVariant, 'id' | 'promotionalPriceCents'> & {
+        id?: string;
+        promotionalPriceCents?: number | null;
+      })[];
       isActive: boolean;
       isFeatured: boolean;
       isNewArrival: boolean;
@@ -3974,10 +4055,39 @@ class Database {
 
     if (updates.name !== undefined && updates.name.trim()) product.name = updates.name.trim();
     if (updates.brand !== undefined && updates.brand.trim()) product.brand = updates.brand.trim();
-    if (updates.subCategory !== undefined) product.subCategory = updates.subCategory.trim() || undefined;
     if (updates.tagline !== undefined) product.tagline = updates.tagline.trim();
     if (updates.description !== undefined) product.description = updates.description.trim();
-    if (updates.category !== undefined && updates.category.trim()) product.category = updates.category.trim();
+
+    if (updates.category !== undefined && updates.category.trim()) {
+      if (!isValidCategory(updates.category)) {
+        return {
+          success: false,
+          statusCode: 400,
+          error: `Invalid category "${updates.category}". Allowed: ${APPROVED_CATEGORY_NAMES.join(', ')}`,
+        };
+      }
+      product.category = canonicalizeCategory(updates.category);
+    }
+    if (updates.subCategory !== undefined) {
+      const rawSub = (updates.subCategory || '').trim();
+      if (!rawSub) {
+        product.subCategory = undefined;
+      } else if (!isValidSubCategory(product.category, rawSub)) {
+        return {
+          success: false,
+          statusCode: 400,
+          error: `Sub-category "${rawSub}" is not valid for category "${product.category}".`,
+        };
+      } else {
+        product.subCategory = normalizeSubCategory(product.category, rawSub);
+      }
+    } else if (
+      updates.category !== undefined &&
+      product.subCategory &&
+      !isValidSubCategory(product.category, product.subCategory)
+    ) {
+      product.subCategory = normalizeSubCategory(product.category);
+    }
     if (updates.priceCents !== undefined) {
       if (!Number.isFinite(updates.priceCents) || updates.priceCents <= 0) {
         return { success: false, statusCode: 400, error: 'Price must be positive.' };
@@ -5075,7 +5185,7 @@ class Database {
         sessionId: 'sess_seed_blacque_desktop_live',
         type: 'search',
         searchQuery: 'StudioBook OLED color calibration',
-        category: 'Laptops & Notebooks',
+        category: 'Computers & Laptops',
         timestamp: new Date(now - 3600_000 * 5).toISOString(),
       },
       {
@@ -5086,7 +5196,7 @@ class Database {
         type: 'cart_add',
         productId: 'prod_studiobook_16',
         productName: 'Mevo StudioBook Pro 16',
-        category: 'Laptops & Notebooks',
+        category: 'Computers & Laptops',
         brand: 'Mevo Precision',
         timestamp: new Date(now - 3600_000 * 2).toISOString(),
       },
@@ -5097,7 +5207,7 @@ class Database {
         type: 'product_view',
         productId: 'prod_studiobook_16',
         productName: 'Mevo StudioBook Pro 16',
-        category: 'Laptops & Notebooks',
+        category: 'Computers & Laptops',
         brand: 'Mevo Precision',
         timestamp: new Date(now - 3600_000 * 12).toISOString(),
       },
@@ -5389,8 +5499,10 @@ class Database {
     const id = existing?.id || params.id?.trim() || `ad_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
 
     const cleanCategories = Array.isArray(params.targetCategories)
-      ? params.targetCategories.filter((c): c is string => typeof c === 'string' && c.trim() !== '')
-      : existing?.targetCategories || ['Laptops & Notebooks', 'Monitors & Displays'];
+      ? params.targetCategories
+          .filter((c): c is string => typeof c === 'string' && c.trim() !== '')
+          .map((c) => canonicalizeCategory(c))
+      : existing?.targetCategories || ['Computers & Laptops', 'Monitors & Displays'];
 
     const offer: ThirdPartyAdOffer = {
       id,

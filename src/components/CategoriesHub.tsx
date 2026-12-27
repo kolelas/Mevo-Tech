@@ -1,6 +1,21 @@
 import React from 'react';
-import { ArrowRight, Sparkles, ShieldCheck, Truck, Laptop, Monitor, Cpu, Headphones, HardDrive, Wifi } from 'lucide-react';
-import { CATEGORIES_DATA } from '../data/categories';
+import {
+  ArrowRight,
+  Sparkles,
+  Laptop,
+  Smartphone,
+  Tv,
+  Monitor,
+  Cpu,
+  Headphones,
+  Mic,
+  Car,
+  HardDrive,
+  Wifi,
+  Gamepad2,
+  Zap,
+} from 'lucide-react';
+import { CATEGORIES_DATA, canonicalizeCategory } from '../data/categories';
 import { Product } from '../types';
 
 interface CategoriesHubProps {
@@ -11,11 +26,17 @@ interface CategoriesHubProps {
 
 const ICON_MAP = {
   Laptop,
-  Monitor,
+  Smartphone,
+  Tv,
   Cpu,
+  Monitor,
   Headphones,
-  HardDrive,
+  Mic,
+  Car,
   Wifi,
+  Gamepad2,
+  HardDrive,
+  Zap,
 };
 
 export const CategoriesHub: React.FC<CategoriesHubProps> = ({
@@ -45,7 +66,7 @@ export const CategoriesHub: React.FC<CategoriesHubProps> = ({
           {CATEGORIES_DATA.map((cat) => {
             const Icon = ICON_MAP[cat.iconName] || Sparkles;
             const categoryProducts = products.filter(
-              (p) => p.category.toLowerCase() === cat.dbCategory.toLowerCase()
+              (p) => canonicalizeCategory(p.category).toLowerCase() === cat.dbCategory.toLowerCase()
             );
 
             return (

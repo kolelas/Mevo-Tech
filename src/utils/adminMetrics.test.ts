@@ -176,11 +176,11 @@ test('adminMetrics: computeSalesByCategory aggregates shares accurately and hand
 
   const slices = computeSalesByCategory(orders, products, 5);
   assert.equal(slices.length, 3);
-  assert.equal(slices[0].category, 'Laptops & Notebooks');
+  assert.equal(slices[0].category, 'Computers & Laptops');
   assert.equal(slices[0].sharePercent, 75);
   assert.equal(slices[1].category, 'Monitors & Displays');
   assert.equal(slices[1].sharePercent, 25);
-  assert.equal(slices[2].category, 'Audio & Peripherals');
+  assert.equal(slices[2].category, 'Audio, Headphones & Peripherals');
   assert.equal(slices[2].sharePercent, 0);
 
   const emptySlices = computeSalesByCategory([], products, 5);

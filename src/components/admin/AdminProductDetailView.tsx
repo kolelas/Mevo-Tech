@@ -36,6 +36,11 @@ import {
   ProductVariant,
 } from '../../types';
 import { formatAdminZAR } from '../../utils/adminMetrics';
+import {
+  CATEGORIES_DATA,
+  canonicalizeCategory,
+  getSubCategoriesForCategory,
+} from '../../data/categories';
 
 interface AdminProductDetailViewProps {
   product: Product;
@@ -913,25 +918,45 @@ export function AdminProductDetailView({
 
             <div>
               <label className="block text-[11px] font-semibold mb-1" htmlFor="edit-sku-category">Category</label>
-              <input
+              <select
                 id="edit-sku-category"
                 required
-                value={formCategory}
-                onChange={(e) => setFormCategory(e.target.value)}
+                value={canonicalizeCategory(formCategory)}
+                onChange={(e) => {
+                  const nextCat = e.target.value;
+                  setFormCategory(nextCat);
+                  const validSubs = getSubCategoriesForCategory(nextCat);
+                  if (!validSubs.includes(formSubCategory)) {
+                    setFormSubCategory(validSubs[0] || '');
+                  }
+                }}
                 className="w-full rounded-xl border px-3 py-2 text-xs outline-none"
                 style={{ borderColor: 'var(--line)', background: 'var(--soft)' }}
-              />
+              >
+                {CATEGORIES_DATA.map((cat) => (
+                  <option key={cat.id} value={cat.dbCategory}>
+                    {cat.dbCategory}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>
               <label className="block text-[11px] font-semibold mb-1" htmlFor="edit-sku-subcat">Sub-category</label>
-              <input
+              <select
                 id="edit-sku-subcat"
                 value={formSubCategory}
                 onChange={(e) => setFormSubCategory(e.target.value)}
                 className="w-full rounded-xl border px-3 py-2 text-xs outline-none"
                 style={{ borderColor: 'var(--line)', background: 'var(--soft)' }}
-              />
+              >
+                <option value="">Select sub-category...</option>
+                {getSubCategoriesForCategory(formCategory).map((sub) => (
+                  <option key={sub} value={sub}>
+                    {sub}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>

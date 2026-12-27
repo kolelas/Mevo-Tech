@@ -53,6 +53,14 @@ import {
   formatTimeframeDateRange,
 } from '../../utils/adminMetrics';
 import { computeSalesAnalytics, filterOrdersByTimeframe } from '../../utils/salesAnalytics';
+import {
+  APPROVED_CATEGORY_NAMES,
+  canonicalizeCategory,
+  getCategoryByDbName,
+  isValidCategory,
+  isValidSubCategory,
+  normalizeSubCategory,
+} from '../../data/categories';
 import { calculateTargetPriceCents, shouldTriggerPriceAlert, validatePriceAlertEmail } from '../../utils/priceAlerts';
 import {
   buildTailoredExperience,
@@ -495,6 +503,7 @@ export class PostgresStore {
   // ---- Products & Catalogue ----
   async getProducts(filters?: {
     category?: string;
+    subCategory?: string;
     search?: string;
     minPriceCents?: number;
     maxPriceCents?: number;
@@ -508,8 +517,19 @@ export class PostgresStore {
     if (filters?.onlyActive !== false) {
       list = list.filter((p) => p.isActive);
     }
-    if (filters?.category && filters.category !== 'All') {
-      list = list.filter((p) => p.category.toLowerCase() === filters.category!.toLowerCase());
+    if (filters?.category && filters.category.trim().toLowerCase() !== 'all') {
+      const matchedCat = getCategoryByDbName(filters.category);
+      if (matchedCat) {
+        const canonical = matchedCat.dbCategory.toLowerCase();
+        list = list.filter((p) => canonicalizeCategory(p.category).toLowerCase() === canonical);
+      } else {
+        const catLower = filters.category.trim().toLowerCase();
+        list = list.filter((p) => p.category.toLowerCase().includes(catLower));
+      }
+    }
+    if (filters?.subCategory && !filters.subCategory.trim().toLowerCase().startsWith('all')) {
+      const subLower = filters.subCategory.trim().toLowerCase();
+      list = list.filter((p) => (p.subCategory || '').toLowerCase() === subLower);
     }
     if (filters?.brand) {
       list = list.filter((p) => p.brand.toLowerCase() === filters.brand!.toLowerCase());
@@ -521,6 +541,7 @@ export class PostgresStore {
           p.name.toLowerCase().includes(q) ||
           p.brand.toLowerCase().includes(q) ||
           p.category.toLowerCase().includes(q) ||
+          (p.subCategory || '').toLowerCase().includes(q) ||
           p.tagline.toLowerCase().includes(q) ||
           p.sku.toLowerCase().includes(q)
       );
@@ -2698,25 +2719,48 @@ export class PostgresStore {
       tagline: string;
       description: string;
       priceCents: number;
-      promotionalPriceCents?: number;
+      promotionalPriceCents?: number | null;
       costPriceCents?: number;
       onHandQuantity: number;
       lowStockThreshold?: number;
       primaryImage?: string;
+      images?: string[];
+      specifications?: ProductSpecification[];
+      variants?: (Omit<ProductVariant, 'id' | 'promotionalPriceCents'> & {
+        id?: string;
+        promotionalPriceCents?: number | null;
+      })[];
       warrantyPeriodMonths?: number;
       placementSlot?: ProductPlacementSlot;
       isFeatured?: boolean;
       isNewArrival?: boolean;
+      isPinnedToTop?: boolean;
     },
     actor: string
   ): Promise<{ success: boolean; statusCode?: number; product?: Product; error?: string }> {
     const cleanName = (params.name || '').trim();
     const cleanSku = (params.sku || '').trim().toUpperCase();
     const cleanBrand = (params.brand || '').trim();
-    const cleanCategory = (params.category || '').trim();
-    if (!cleanName || !cleanSku || !cleanBrand || !cleanCategory) {
+    const rawCategory = (params.category || '').trim();
+    if (!cleanName || !cleanSku || !cleanBrand || !rawCategory) {
       return { success: false, statusCode: 400, error: 'Name, SKU, brand, and category are required.' };
     }
+    if (!isValidCategory(rawCategory)) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: `Invalid category "${rawCategory}". Allowed: ${APPROVED_CATEGORY_NAMES.join(', ')}`,
+      };
+    }
+    const cleanCategory = canonicalizeCategory(rawCategory);
+    if (params.subCategory && params.subCategory.trim() && !isValidSubCategory(cleanCategory, params.subCategory)) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: `Sub-category "${params.subCategory}" is not valid for category "${cleanCategory}".`,
+      };
+    }
+    const cleanSubCategory = normalizeSubCategory(cleanCategory, params.subCategory);
     if (!Number.isFinite(params.priceCents) || params.priceCents <= 0) {
       return { success: false, statusCode: 400, error: 'Price must be greater than zero cents.' };
     }
@@ -2739,12 +2783,44 @@ export class PostgresStore {
         params.primaryImage && /^(\/|https?:\/\/)/.test(params.primaryImage.trim())
           ? params.primaryImage.trim()
           : '/src/assets/images/product_laptop_pro_1793053698062.jpg';
+      const extraImages = Array.isArray(params.images)
+        ? params.images.map((i) => String(i || '').trim()).filter((i) => i.length > 0 && /^(\/|https?:\/\/)/.test(i))
+        : [];
+      const safeImages = Array.from(new Set([safeImg, ...extraImages]));
       const costPrice = Math.round(params.costPriceCents && params.costPriceCents > 0 ? params.costPriceCents : params.priceCents * 0.72);
       const promoPrice = params.promotionalPriceCents && params.promotionalPriceCents > 0 ? Math.round(params.promotionalPriceCents) : null;
-      const specs: ProductSpecification[] = [
-        { group: 'General', name: 'SKU', value: cleanSku },
-        { group: 'General', name: 'Brand', value: cleanBrand },
-      ];
+      const specs: ProductSpecification[] =
+        Array.isArray(params.specifications) && params.specifications.length > 0
+          ? params.specifications
+              .map((s) => ({
+                group: String(s.group || 'General').trim() || 'General',
+                name: String(s.name || '').trim(),
+                value: String(s.value || '').trim(),
+              }))
+              .filter((s) => s.name && s.value)
+          : [
+              { group: 'General', name: 'SKU', value: cleanSku },
+              { group: 'General', name: 'Brand', value: cleanBrand },
+            ];
+      const safeVariants: ProductVariant[] = Array.isArray(params.variants)
+        ? params.variants
+            .filter((v) => v.sku?.trim() && v.title?.trim())
+            .map((v, i) => ({
+              id: v.id?.trim() || `var_${id}_${i}`,
+              sku: v.sku.trim().toUpperCase(),
+              title: v.title.trim(),
+              attributeName: (v.attributeName || 'Option').trim(),
+              attributeValue: (v.attributeValue || v.title).trim(),
+              priceCents: Math.round(v.priceCents),
+              promotionalPriceCents:
+                v.promotionalPriceCents && v.promotionalPriceCents > 0
+                  ? Math.round(v.promotionalPriceCents)
+                  : undefined,
+              onHandQuantity: Math.max(0, Math.round(v.onHandQuantity || 0)),
+              reservedQuantity: Math.max(0, Math.round(v.reservedQuantity || 0)),
+            }))
+        : [];
+      const totalOnHand = safeVariants.length > 0 ? safeVariants.reduce((sum, v) => sum + v.onHandQuantity, 0) : onHand;
 
       const inserted = await client.query<Record<string, any>>(
         `INSERT INTO products (
@@ -2752,9 +2828,9 @@ export class PostgresStore {
            price_cents, promotional_price_cents, cost_price_cents, primary_image,
            images, specifications, variants, on_hand_quantity, reserved_quantity,
            low_stock_threshold, is_active, is_featured, is_new_arrival, placement_slot,
-           warranty_period_months, created_at, updated_at
+           is_pinned_to_top, warranty_period_months, created_at, updated_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, '[]'::jsonb, $16, 0, $17, true, $18, $19, $20, $21, $22, $22)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, $16::jsonb, $17, 0, $18, true, $19, $20, $21, $22, $23, $24, $24)
          RETURNING *`,
         [
           id,
@@ -2763,20 +2839,22 @@ export class PostgresStore {
           cleanSku,
           cleanBrand,
           cleanCategory,
-          params.subCategory?.trim() || 'Hardware',
+          cleanSubCategory,
           (params.tagline || `${cleanBrand} performance hardware`).trim(),
           (params.description || `${cleanName} distributed locally by Mevo Tech Sandton Depot.`).trim(),
           Math.round(params.priceCents),
           promoPrice,
           costPrice,
-          safeImg,
-          JSON.stringify([safeImg]),
+          safeImages[0],
+          JSON.stringify(safeImages),
           JSON.stringify(specs),
-          onHand,
+          JSON.stringify(safeVariants),
+          totalOnHand,
           Math.max(1, Math.round(params.lowStockThreshold || 3)),
           Boolean(params.isFeatured),
           params.isNewArrival ?? true,
           params.placementSlot || 'standard',
+          Boolean(params.isPinnedToTop),
           Math.max(6, Math.round(params.warrantyPeriodMonths || 24)),
           now,
         ]
@@ -2809,7 +2887,7 @@ export class PostgresStore {
       name: string;
       sku: string;
       brand: string;
-      subCategory: string;
+      subCategory: string | null;
       tagline: string;
       description: string;
       category: string;
@@ -2821,7 +2899,10 @@ export class PostgresStore {
       primaryImage: string;
       images: string[];
       specifications: ProductSpecification[];
-      variants: ProductVariant[];
+      variants: (Omit<ProductVariant, 'id' | 'promotionalPriceCents'> & {
+        id?: string;
+        promotionalPriceCents?: number | null;
+      })[];
       isActive: boolean;
       isFeatured: boolean;
       isNewArrival: boolean;
@@ -2855,10 +2936,39 @@ export class PostgresStore {
 
       if (updates.name !== undefined && updates.name.trim()) product.name = updates.name.trim();
       if (updates.brand !== undefined && updates.brand.trim()) product.brand = updates.brand.trim();
-      if (updates.subCategory !== undefined) product.subCategory = updates.subCategory.trim() || undefined;
       if (updates.tagline !== undefined) product.tagline = updates.tagline.trim();
       if (updates.description !== undefined) product.description = updates.description.trim();
-      if (updates.category !== undefined && updates.category.trim()) product.category = updates.category.trim();
+
+      if (updates.category !== undefined && updates.category.trim()) {
+        if (!isValidCategory(updates.category)) {
+          return {
+            success: false,
+            statusCode: 400,
+            error: `Invalid category "${updates.category}". Allowed: ${APPROVED_CATEGORY_NAMES.join(', ')}`,
+          };
+        }
+        product.category = canonicalizeCategory(updates.category);
+      }
+      if (updates.subCategory !== undefined) {
+        const rawSub = (updates.subCategory || '').trim();
+        if (!rawSub) {
+          product.subCategory = undefined;
+        } else if (!isValidSubCategory(product.category, rawSub)) {
+          return {
+            success: false,
+            statusCode: 400,
+            error: `Sub-category "${rawSub}" is not valid for category "${product.category}".`,
+          };
+        } else {
+          product.subCategory = normalizeSubCategory(product.category, rawSub);
+        }
+      } else if (
+        updates.category !== undefined &&
+        product.subCategory &&
+        !isValidSubCategory(product.category, product.subCategory)
+      ) {
+        product.subCategory = normalizeSubCategory(product.category);
+      }
       if (updates.priceCents !== undefined) {
         if (!Number.isFinite(updates.priceCents) || updates.priceCents <= 0) {
           return { success: false, statusCode: 400, error: 'Price must be positive.' };

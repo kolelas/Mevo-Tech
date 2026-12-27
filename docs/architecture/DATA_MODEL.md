@@ -1,13 +1,16 @@
 # MEVO TECH — Data Model Specification
 
-**Last Updated:** `2026-12-26`  
-**Sources Inspected:** `src/types/index.ts`, `src/db/schema.ts`, `drizzle/0000_batch2_durable_schema.sql`, `src/server/persistence/postgresStore.ts`, `firebase-blueprint.json`
+**Last Updated:** `2026-12-27`  
+**Sources Inspected:** `src/types/index.ts`, `src/db/schema.ts`, `src/data/categories.ts`, `drizzle/0000_batch2_durable_schema.sql`, `drizzle/0001_category_expansion.sql`, `src/server/persistence/postgresStore.ts`, `firebase-blueprint.json`
 
 ---
 
 ## 1. Authoritative Relational Schema (Batch 2 — PostgreSQL / Cloud SQL)
 
-Batch 2 replaces the volatile in-memory `Map`/array stores for server runtime persistence with **23 durable PostgreSQL tables** defined in `src/db/schema.ts` and `drizzle/0000_batch2_durable_schema.sql`:
+Batch 2 replaces the volatile in-memory `Map`/array stores for server runtime persistence with **23 durable PostgreSQL tables** defined in `src/db/schema.ts` and `drizzle/0000_batch2_durable_schema.sql`, plus the idempotent **12-category taxonomy migration** in `drizzle/0001_category_expansion.sql` (`src/data/categories.ts`):
+
+- **12 Approved Top-Level Categories** (with deterministic scoped subcategory IDs `${categoryId}:${slug}`, legacy alias normalization, and strict Zod/DB validation): `Computers & Laptops`, `Personal Electronics & Gadgets`, `Home & Office Electronics`, `Computer Components & Upgrades`, `Monitors & Displays`, `Audio, Headphones & Peripherals`, `Audio & Studio Equipment`, `Car Audio & Automotive Electronics`, `Networking & Smart Home`, `Gaming & Virtual Reality`, `Storage, Cables & Accessories`, `Power & Charging`.
+- Pre-existing `products`, `promotions`, `third_party_ads`, and `customer_behavior_events` rows are safely migrated without fabricating products or supplier availability for unpopulated categories.
 
 | Table | Primary Key / Unique Constraints | Purpose & Concurrency Model |
 |---|---|---|

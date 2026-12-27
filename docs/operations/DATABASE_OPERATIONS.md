@@ -1,6 +1,6 @@
 # MEVO TECH — Database Operations & Recovery Guide
 
-**Last Updated:** `2026-12-26`  
+**Last Updated:** `2026-12-27`  
 **Database Engine:** PostgreSQL (Managed Cloud SQL PostgreSQL `18.7` in container / `postgres:16` in CI)  
 **ORM & Migration Layer:** `drizzle-orm` `^0.45.4` + `drizzle-kit` `^0.31.11` + `pg` `^8.23.1`
 
@@ -29,6 +29,7 @@ MEVO TECH connects strictly via structured PostgreSQL environment parameters (ne
 
 - **Authoritative Schema Definition:** `src/db/schema.ts` (23 PostgreSQL tables covering catalog, orders, stock reservations, webhook idempotency, payment attempts, admin staff/bootstrap/sessions, customers, OTP verification, rate limiting, support tickets, promotions, ads, behavior telemetry, price alerts, abandoned carts, reviews, coupons, audit logs, and store settings).
 - **Initial Migration SQL:** `drizzle/0000_batch2_durable_schema.sql` (23 tables + unique constraints + hot-path indexes).
+- **Category Taxonomy Expansion SQL:** `drizzle/0001_category_expansion.sql` (idempotent backfill normalizing legacy `products.category`, `products.sub_category`, `promotions.target_category`, `third_party_ads.target_categories`, and `customer_behavior_events.category` into the 12 approved categories without fabricating rows).
 - **Migration Runner (`src/db/migrate.ts`):**
   - `verifyRequiredSchema()` verifies presence of all 23 tables in `REQUIRED_BATCH2_TABLES`.
   - `runSqlMigrations()` runs idempotent `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` statements inside an isolated transaction when schema tables are missing.

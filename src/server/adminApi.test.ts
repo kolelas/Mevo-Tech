@@ -153,8 +153,8 @@ test('Personalized experience adapts to session browse signals and rejects hardw
   });
 
   const exp = db.getPersonalizedExperience({ sessionId: guestSession });
-  assert.equal(exp.tendencies.topCategories[0].category, 'Audio & Peripherals');
-  assert.ok(exp.tailoredBanner.title.includes('Audio & Peripherals'));
+  assert.equal(exp.tendencies.topCategories[0].category, 'Audio, Headphones & Peripherals');
+  assert.ok(exp.tailoredBanner.title.includes('Audio, Headphones & Peripherals'));
   assert.equal(exp.targetedThirdPartyAds[0].id, 'ad_sonarworks_dsp');
 
   const blockedAd = db.saveThirdPartyAdOffer(

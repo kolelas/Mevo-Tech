@@ -1,4 +1,11 @@
 import { z } from 'zod';
+import {
+  APPROVED_CATEGORY_NAMES,
+  canonicalizeCategory,
+  isValidCategory,
+  isValidSubCategory,
+  normalizeSubCategory,
+} from '../data/categories';
 
 const paymentProviderSchema = z.enum(['payfast', 'paystack', 'ozow', 'payflex', 'crypto']);
 
@@ -299,6 +306,120 @@ export const adminChangePasswordSchema = z.object({
   currentPassword: z.string().min(1, 'Current password is required').max(200),
   newPassword: z.string().min(8, 'New password must be at least 8 characters').max(200),
 });
+
+export const topLevelCategoryEnum = z.enum(APPROVED_CATEGORY_NAMES);
+
+export const productSpecificationSchema = z.object({
+  group: z.string().trim().min(1).max(80).default('General'),
+  name: z.string().trim().min(1).max(120),
+  value: z.string().trim().min(1).max(500),
+});
+
+export const productVariantSchema = z.object({
+  id: z.string().trim().min(1).max(120).optional(),
+  sku: z.string().trim().min(1).max(80),
+  title: z.string().trim().min(1).max(160),
+  attributeName: z.string().trim().min(1).max(80).default('Option'),
+  attributeValue: z.string().trim().min(1).max(120).default('Standard'),
+  priceCents: z.number().int().positive(),
+  promotionalPriceCents: z.number().int().positive().optional().nullable(),
+  onHandQuantity: z.number().int().nonnegative().default(0),
+  reservedQuantity: z.number().int().nonnegative().default(0),
+});
+
+export const adminProductCreateSchema = z
+  .object({
+    name: z.string().trim().min(2, 'Name is required').max(180),
+    sku: z.string().trim().min(2, 'SKU is required').max(60),
+    brand: z.string().trim().min(2, 'Brand is required').max(100),
+    category: z
+      .string()
+      .trim()
+      .refine((val) => isValidCategory(val), {
+        message: `Category must be one of the approved categories: ${APPROVED_CATEGORY_NAMES.join(', ')}`,
+      })
+      .transform((val) => canonicalizeCategory(val)),
+    subCategory: z.string().trim().max(120).optional(),
+    tagline: z.string().trim().max(300).optional().default(''),
+    description: z.string().trim().max(4000).optional().default(''),
+    priceCents: z.number().int().positive('Price must be greater than zero cents'),
+    promotionalPriceCents: z.number().int().positive().optional().nullable(),
+    costPriceCents: z.number().int().nonnegative().optional(),
+    onHandQuantity: z.number().int().nonnegative().default(0),
+    lowStockThreshold: z.number().int().nonnegative().optional(),
+    primaryImage: z.string().trim().max(500).optional(),
+    images: z.array(z.string().trim().max(500)).optional(),
+    specifications: z.array(productSpecificationSchema).optional(),
+    variants: z.array(productVariantSchema).optional(),
+    warrantyPeriodMonths: z.number().int().nonnegative().optional(),
+    placementSlot: z
+      .enum(['hero_spotlight', 'deals_of_the_day', 'trending_now', 'category_lead', 'standard'])
+      .optional(),
+    isFeatured: z.boolean().optional(),
+    isNewArrival: z.boolean().optional(),
+    isPinnedToTop: z.boolean().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.subCategory && data.subCategory.trim() && !isValidSubCategory(data.category, data.subCategory)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['subCategory'],
+        message: `Sub-category "${data.subCategory}" is not valid for category "${data.category}".`,
+      });
+    }
+  })
+  .transform((data) => ({
+    ...data,
+    subCategory: normalizeSubCategory(data.category, data.subCategory),
+  }));
+
+export const adminProductUpdateSchema = z
+  .object({
+    name: z.string().trim().min(2).max(180).optional(),
+    sku: z.string().trim().min(2).max(60).optional(),
+    brand: z.string().trim().min(2).max(100).optional(),
+    category: z
+      .string()
+      .trim()
+      .refine((val) => isValidCategory(val), {
+        message: `Category must be one of the approved categories: ${APPROVED_CATEGORY_NAMES.join(', ')}`,
+      })
+      .transform((val) => canonicalizeCategory(val))
+      .optional(),
+    subCategory: z.string().trim().max(120).optional().nullable(),
+    tagline: z.string().trim().max(300).optional(),
+    description: z.string().trim().max(4000).optional(),
+    priceCents: z.number().int().positive().optional(),
+    promotionalPriceCents: z.number().int().positive().optional().nullable(),
+    costPriceCents: z.number().int().nonnegative().optional(),
+    lowStockThreshold: z.number().int().nonnegative().optional(),
+    warrantyPeriodMonths: z.number().int().nonnegative().optional(),
+    primaryImage: z.string().trim().max(500).optional(),
+    images: z.array(z.string().trim().max(500)).optional(),
+    specifications: z.array(productSpecificationSchema).optional(),
+    variants: z.array(productVariantSchema).optional(),
+    placementSlot: z
+      .enum(['hero_spotlight', 'deals_of_the_day', 'trending_now', 'category_lead', 'standard'])
+      .optional(),
+    isActive: z.boolean().optional(),
+    isFeatured: z.boolean().optional(),
+    isNewArrival: z.boolean().optional(),
+    isPinnedToTop: z.boolean().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (
+      data.category &&
+      data.subCategory &&
+      data.subCategory.trim() &&
+      !isValidSubCategory(data.category, data.subCategory)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['subCategory'],
+        message: `Sub-category "${data.subCategory}" is not valid for category "${data.category}".`,
+      });
+    }
+  });
 
 export function formatZodError(error: z.ZodError): string {
   const first = error.issues[0];

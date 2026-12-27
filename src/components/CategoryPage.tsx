@@ -9,11 +9,17 @@ import {
   Truck,
   ShieldCheck,
   Laptop,
+  Smartphone,
+  Tv,
   Monitor,
   Cpu,
   Headphones,
+  Mic,
+  Car,
   HardDrive,
   Wifi,
+  Gamepad2,
+  Zap,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
@@ -33,11 +39,17 @@ interface CategoryPageProps {
 
 const ICON_MAP = {
   Laptop,
-  Monitor,
+  Smartphone,
+  Tv,
   Cpu,
+  Monitor,
   Headphones,
-  HardDrive,
+  Mic,
+  Car,
   Wifi,
+  Gamepad2,
+  HardDrive,
+  Zap,
 };
 
 export const CategoryPage: React.FC<CategoryPageProps> = ({
@@ -81,7 +93,7 @@ export const CategoryPage: React.FC<CategoryPageProps> = ({
       .filter((p) => {
         // Sub-category filter
         if (selectedSubCategory !== 'All' && !selectedSubCategory.startsWith('All')) {
-          if (p.subCategory !== selectedSubCategory) return false;
+          if ((p.subCategory || '').toLowerCase() !== selectedSubCategory.toLowerCase()) return false;
         }
 
         // In-stock filter
@@ -429,6 +441,24 @@ export const CategoryPage: React.FC<CategoryPageProps> = ({
                 <div className="bg-neutral-100 h-9 rounded" />
               </div>
             ))}
+          </div>
+        ) : products.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-neutral-200 p-12 text-center max-w-lg mx-auto my-8 shadow-xs">
+            <div className="w-12 h-12 rounded-full bg-orange-50 border border-orange-200 flex items-center justify-center mx-auto mb-3 text-orange-600">
+              <CategoryIcon className="w-6 h-6" />
+            </div>
+            <p className="text-sm font-bold text-neutral-900 mb-1">
+              No products are currently listed in {category.shortName}
+            </p>
+            <p className="text-xs text-neutral-500 mb-4 leading-relaxed">
+              This department is active in our catalogue taxonomy and ready for verified inventory. Browse our other departments while new Sandton-stocked hardware is onboarded.
+            </p>
+            <button
+              onClick={onBackToHome}
+              className="px-4 py-2 bg-neutral-900 text-white rounded-lg text-xs font-semibold hover:bg-orange-600 transition-colors"
+            >
+              Browse Active Departments
+            </button>
           </div>
         ) : filteredProducts.length === 0 ? (
           <div className="bg-white rounded-2xl border border-neutral-200 p-12 text-center max-w-md mx-auto my-8 shadow-xs">

@@ -44,13 +44,26 @@
 - **CI, Env & Health (`server.ts`, `.env.example`, `.github/workflows/ci.yml`, `package.json`, `package-lock.json`):**
   - Added `/health` DB/persistence indicator, updated `.env.example` with Object Method `SQL_*` vars and `PAYMENTS_LIVE_VERIFIED="false"`, added `postgres:16` service container to `.github/workflows/ci.yml`, and registered `src/server/batch2Persistence.test.ts`.
 
-### 3. Batch 2 Local Verification Results (`2026-12-26`)
-- `npm ci --no-audit --no-fund`: **Passed cleanly** with regenerated `package-lock.json`.
-- `npm test` (`NODE_ENV=test`): **`107/107` subtests passed (`0` failures, `0` skipped)** — includes all 99 Batch 0/1 tests plus 8 live PostgreSQL integration subtests in `src/server/batch2Persistence.test.ts`.
+### 3. 12-Category Taxonomy Expansion, CI Lockfile Repair & Concurrency Hardening (`2026-12-27`)
+- **12-Category Taxonomy (`src/data/categories.ts`, `drizzle/0001_category_expansion.sql`):**
+  - Implemented all 12 approved top-level categories with deterministic scoped subcategory IDs (`${categoryId}:${slug}`), comprehensive Studio Audio and Car Audio subcategories, and backward-compatible legacy alias/slug resolution (`resolveCategorySlug`, `canonicalizeCategory`).
+  - Migrated live Cloud SQL `public` rows (`products`, `promotions`, `third_party_ads`) via idempotent `0001_category_expansion.sql` without fabricating products or supplier stock for empty departments.
+  - Replaced free-text category/subcategory inputs and hardcoded 5-option dropdowns with taxonomy-backed `<select>` controls and Zod validation (`adminProductCreateSchema` / `adminProductUpdateSchema`, preserving `specifications` and `variants`).
+  - Updated storefront navigation (`Header` 2-column dropdown, `CategoriesHub`, `CategoryPage` honest empty states, `Footer`, `App`), `personalization.ts`, and `adminMetrics.ts`.
+- **Webhook Idempotency Race Fix (`src/server/payment/idempotency.ts`):**
+  - Changed `INSERT ... ON CONFLICT (event_key) DO NOTHING` to `ON CONFLICT DO NOTHING` so concurrent duplicate webhook inserts safely absorb conflicts across both `event_key` and `idx_webhook_idempotency_provider_event` unique constraints without returning `500`.
+- **CI Lockfile Repair (`package-lock.json`):**
+  - Diagnosed failed workflow `51987242400` (`63c1a36883423325b252afcd51d6b76be88fe1ae`) caused by missing `@esbuild/*@0.25.12` and Drizzle/`pg` entries in `package-lock.json`.
+  - Regenerated lockfile with `npm install --package-lock-only --no-audit --no-fund` and verified clean `npm ci --no-audit --no-fund` (`449` packages, exit `0`). Note: `/app/applet` contains no `.git` directory, so updated `package-lock.json` and Batch 2 changes must be committed/pushed externally to replace CI run `51987242400`.
+
+### 4. Batch 2 Local Verification Results (`2026-12-27`)
+- `npm ci --no-audit --no-fund`: **Passed cleanly** with regenerated `package-lock.json` (zero `--force`/`--legacy-peer-deps`).
+- `npm test` (`NODE_ENV=test`): **`113/113` subtests passed (`0` failures, `0` skipped)** across 16 suites (including `batch2Persistence.test.ts` and new `categoryTaxonomy.test.ts`).
 - `npm run lint` (`tsc --noEmit`): **Passed (`0` errors)**.
 - `npm run build` (`vite build`): **Succeeded cleanly**.
-- Cloud SQL `public` Baseline Integrity Check: Confirmed `products: 6`, `orders: 3`, `coupons: 4`, `promotions: 1` preserved unmodified.
+- Cloud SQL `public` Baseline Integrity Check: Confirmed `products: 6`, `orders: 3`, `coupons: 4`, `promotions: 1`, `store_settings: 1`, `shipping_methods: 2` preserved unmodified.
 
-### 4. Stop Gate & Preserved Scope
+### 5. Stop Gate & Preserved Scope
 - **STOPPED after Batch 2.** No Batch 3 supplier integrations (CJdropshipping/BigBuy), pricing engine, international shipping calculation, or UI redesigns were started.
-- **Next Batch Recommendation:** Authorize **Batch 3** (international supplier adapters, landed-cost/FX hybrid pricing engine with manual override locks, international destination shipping/tax matrix, and removal of domestic Sandton warehouse copy) only after committing/pushing Batch 2 and verifying CI run completion.
+- **Next Batch Recommendation:** Commit/push Batch 2 (including regenerated `package-lock.json`) to `https://github.com/kolelas/Mevo-Tech` and confirm GitHub Actions CI passes before authorizing **Batch 3**.
+

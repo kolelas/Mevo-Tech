@@ -39,6 +39,8 @@ import {
   adminCustomerStatusSchema,
   adminInventoryAdjustSchema,
   adminLoginSchema,
+  adminProductCreateSchema,
+  adminProductUpdateSchema,
   adminReconcileSchema,
   adminStaffCreateSchema,
   adminStaffUpdateSchema,
@@ -247,9 +249,10 @@ const VALID_PAYMENT_PROVIDERS = new Set<PaymentProvider>(['payfast', 'paystack',
 
 apiRouter.get('/products', async (req: Request, res: Response) => {
   try {
-    const { category, search, minPrice, maxPrice, brand, sort } = req.query;
+    const { category, subCategory, search, minPrice, maxPrice, brand, sort } = req.query;
     const filters = {
       category: category as string,
+      subCategory: subCategory as string,
       search: search as string,
       brand: brand as string,
       minPriceCents: minPrice ? Number(minPrice) : undefined,
@@ -2253,10 +2256,14 @@ apiRouter.post(
   requireAdmin(['owner', 'admin', 'inventory_manager']),
   async (req: AdminRequest, res: Response) => {
     try {
+      const parsed = adminProductCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+      }
       const actor = req.admin?.name || req.admin?.email || 'Admin';
       const result = usePg()
-        ? await pgStore.createAdminProduct(req.body || {}, actor)
-        : db.createAdminProduct(req.body || {}, actor);
+        ? await pgStore.createAdminProduct(parsed.data, actor)
+        : db.createAdminProduct(parsed.data, actor);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }
@@ -2273,10 +2280,14 @@ apiRouter.patch(
   requireAdmin(['owner', 'admin', 'inventory_manager']),
   async (req: AdminRequest, res: Response) => {
     try {
+      const parsed = adminProductUpdateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: formatZodError(parsed.error) });
+      }
       const actor = req.admin?.name || req.admin?.email || 'Admin';
       const result = usePg()
-        ? await pgStore.updateAdminProduct(req.params.id, req.body || {}, actor)
-        : db.updateAdminProduct(req.params.id, req.body || {}, actor);
+        ? await pgStore.updateAdminProduct(req.params.id, parsed.data, actor)
+        : db.updateAdminProduct(req.params.id, parsed.data, actor);
       if (!result.success) {
         return res.status(result.statusCode || 400).json({ success: false, error: result.error });
       }

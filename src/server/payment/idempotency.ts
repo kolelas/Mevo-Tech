@@ -249,7 +249,7 @@ export class PostgresWebhookIdempotencyLedger {
            claimed_at, lease_expires_at
          )
          VALUES ($1, $2, 'CLAIMED', $3, $4, $5, $6, NOW(), NOW() + ($7 * interval '1 millisecond'))
-         ON CONFLICT (event_key) DO NOTHING
+         ON CONFLICT DO NOTHING
          RETURNING *`,
         [
           provider,
