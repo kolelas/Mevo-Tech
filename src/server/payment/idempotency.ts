@@ -271,11 +271,21 @@ export class PostgresWebhookIdempotencyLedger {
       }
 
       const locked = await client.query<WebhookIdempotencyRow>(
-        `SELECT *, (lease_expires_at > NOW()) AS lease_active
-         FROM webhook_idempotency
-         WHERE event_key = $1
-         FOR UPDATE`,
-        [cleanKey]
+        metadata?.providerTransactionId
+          ? `SELECT *, (lease_expires_at > NOW()) AS lease_active
+             FROM webhook_idempotency
+             WHERE event_key = $1
+                OR (provider = $2 AND provider_transaction_id = $3)
+             ORDER BY CASE WHEN event_key = $1 THEN 0 ELSE 1 END
+             LIMIT 1
+             FOR UPDATE`
+          : `SELECT *, (lease_expires_at > NOW()) AS lease_active
+             FROM webhook_idempotency
+             WHERE event_key = $1
+             FOR UPDATE`,
+        metadata?.providerTransactionId
+          ? [cleanKey, provider, metadata.providerTransactionId]
+          : [cleanKey]
       );
 
       const existing = locked.rows[0];
@@ -288,7 +298,7 @@ export class PostgresWebhookIdempotencyLedger {
              claimed_at, lease_expires_at
            )
            VALUES ($1, $2, 'CLAIMED', $3, $4, $5, $6, NOW(), NOW() + ($7 * interval '1 millisecond'))
-           ON CONFLICT (event_key) DO NOTHING
+           ON CONFLICT DO NOTHING
            RETURNING *`,
           [
             provider,

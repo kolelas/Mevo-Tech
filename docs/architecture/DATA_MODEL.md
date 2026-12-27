@@ -9,8 +9,8 @@
 
 Batch 2 replaces the volatile in-memory `Map`/array stores for server runtime persistence with **23 durable PostgreSQL tables** defined in `src/db/schema.ts` and `drizzle/0000_batch2_durable_schema.sql`, plus the idempotent **12-category taxonomy migration** in `drizzle/0001_category_expansion.sql` (`src/data/categories.ts`):
 
-- **12 Approved Top-Level Categories** (with deterministic scoped subcategory IDs `${categoryId}:${slug}`, legacy alias normalization, and strict Zod/DB validation): `Computers & Laptops`, `Personal Electronics & Gadgets`, `Home & Office Electronics`, `Computer Components & Upgrades`, `Monitors & Displays`, `Audio, Headphones & Peripherals`, `Audio & Studio Equipment`, `Car Audio & Automotive Electronics`, `Networking & Smart Home`, `Gaming & Virtual Reality`, `Storage, Cables & Accessories`, `Power & Charging`.
-- Pre-existing `products`, `promotions`, `third_party_ads`, and `customer_behavior_events` rows are safely migrated without fabricating products or supplier availability for unpopulated categories.
+- **12 Approved Top-Level Categories** (with deterministic scoped subcategory IDs `${categoryId}:${slug}`, legacy alias normalization, and strict Zod/`POST`/`PATCH` validation): `Computers & Laptops`, `Personal Electronics & Gadgets`, `Home & Office Electronics`, `Computer Components & Upgrades`, `Monitors & Displays`, `Audio, Headphones & Peripherals`, `Audio & Studio Equipment`, `Car Audio & Automotive Electronics`, `Networking & Smart Home`, `Gaming & Virtual Reality`, `Storage, Cables & Accessories`, `Power & Charging`.
+- `drizzle/0001_category_expansion.sql` migrates all legacy aliases across `products`, `promotions`, `third_party_ads` (via `#>> '{}'` JSONB text extraction), and `customer_behavior_events` without modifying `sku`, `price_cents`, `on_hand_quantity`, or `orders`, and without fabricating products for empty departments. Verified idempotent across two consecutive Cloud SQL runs (`Run 1` normalized 3 stale behavior events; `Run 2` updated `0` rows).
 
 | Table | Primary Key / Unique Constraints | Purpose & Concurrency Model |
 |---|---|---|

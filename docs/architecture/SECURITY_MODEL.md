@@ -1,6 +1,6 @@
 # MEVO TECH — Security Model & Audit Baseline
 
-**Last Reviewed:** `2026-12-26` (Batch 1 Baseline: Code `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` / CI `51980686940`; Batch 1 Docs `813438bdfd4ade737676e3a2d41d33359a95ac49` / CI `51982184618`; Batch 2 Durable Persistence Implemented Locally)  
+**Last Reviewed:** `2026-12-27` (Batch 1 Baseline: Code `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` / CI `51980686940`; Batch 1 Docs `813438bdfd4ade737676e3a2d41d33359a95ac49` / CI `51982184618`; Batch 2 Commit `0e5085ef` CI `52094381054` **FAILED** — Follow-Up Fixes Verified Locally Only)  
 **Standards Referenced:** OWASP Top 10, OWASP API Security Top 10 (2023), OWASP ASVS, Firebase Security Rules v2, PCI DSS v4.0.1, POPIA (Act 4 of 2013)
 
 ---
@@ -23,13 +23,13 @@
   - Outside explicit `NODE_ENV === 'development'` or `'test'`, `initDurablePersistence()` aborts server startup if `SQL_HOST`/`SQL_USER`/`SQL_PASSWORD`/`SQL_DB_NAME` are missing, unreachable, or missing any of the 23 required schema tables.
 - **Durable Webhook Idempotency & Live-Payment Gate (`src/server/payment/idempotency.ts`, `src/server/api.ts`, `src/server/persistence/postgresStore.ts`):**
   - `server.ts` preserves exact raw bytes (`req.rawBody`) for JSON and `application/x-www-form-urlencoded` webhooks.
-  - `PostgresWebhookIdempotencyLedger` (`isDurable = true`) coordinates across instances via `webhook_idempotency(event_key UNIQUE)` with `claimAsync()` (16-byte `claimToken` + 60s `lease_expires_at` stale-worker takeover), `commitAsync()`, and `releaseAsync()`.
+  - `PostgresWebhookIdempotencyLedger` (`isDurable = true`) coordinates across instances via `webhook_idempotency(event_key UNIQUE)` and `idx_webhook_idempotency_provider_event` with `claimAsync()` (`ON CONFLICT DO NOTHING` on both primary and retry inserts, `(provider, provider_transaction_id)` lock fallback, 16-byte `claimToken`, and 60s `lease_expires_at` stale-worker takeover), `commitAsync()`, and `releaseAsync()`.
   - Concurrent in-flight duplicates receive **`409 Conflict`**; already committed keys receive **`200 { duplicate: true }`** without re-mutating state; uncommitted errors (`400` currency/amount mismatch hold, `409` invalid transition, exceptions) release the claim cleanly in `try/finally`.
   - Confirmed webhooks execute `processWebhookTransitionTx()` inside one PostgreSQL `FOR UPDATE` ACID transaction (order state update, `payment_attempts` insert, `on_hand_quantity`/`reserved_quantity` deduction, `stock_movements`, `reservations` `CONVERTED`, `audit_logs`).
   - **Live Payment Safety Preserved (`503`):** Even with durable PostgreSQL active, `POST /api/payments/initiate` and `POST /api/payments/:provider/webhook` enforce `if (isProductionMode() && (!isLedgerDurable || !isLivePaymentGatewayVerified()))` and fail closed with **`503 Service Unavailable`** unless real merchant credentials are configured AND `PAYMENTS_LIVE_VERIFIED === 'true'` is explicitly set.
   - **Honest Refunds:** All 5 payment adapters return `{ success: false, status: 'FAILED', requiresManualReview: true }`; `/api/admin/payments/:reference/reconcile` rejects `refund` (`409`) without `manualRefundConfirmed: true` and an external refund reference.
-- **Durable Customer Accounts, Bcrypt, OTP Lockout & POPIA Erasure (`postgresStore.ts`, `src/server/api.ts`):**
-  - Customer registration, email OTPs (`crypto.randomInt`, 5-attempt lockout, timing-safe comparison), bcrypt `$2a$`/`$2b$` verification (zero plaintext fallback), profile updates (sanitized against `role`/`status` mass-assignment), and favourites persist in PostgreSQL `users`.
+- **Durable Customer-Account Foundations, Bcrypt, OTP Lockout & POPIA Erasure (`postgresStore.ts`, `src/server/api.ts`):**
+  - Customer registration, email OTPs (`crypto.randomInt`, 5-attempt lockout, timing-safe comparison), bcrypt `$2a$`/`$2b$` verification (zero plaintext fallback), profile updates (sanitized against `role`/`status` mass-assignment), and favourites persist in PostgreSQL `users` as durable **foundations** (not yet a complete production customer-account system: no live SMTP email delivery, social login `403`, and browser tokens in `localStorage`).
   - POPIA export (`GET /api/customer/export-data`) returns sanitized PII (`passwordHash` and OTP columns redacted in `mapUserRow`), and POPIA erasure (`POST /api/customer/delete-account`) transactionally deletes the `users` row, clears `orders.user_id` (`ON DELETE SET NULL`), scrubs shipping/customer PII to `'anonymized@mevotech.co.za'` / `'[Deleted User / POPIA Purge]'`, clears `abandoned_carts` and `price_alerts`, and logs `POPIA_ACCOUNT_DELETED`.
 - **Fail-Closed Simulation, Server Mode & Security Headers (`src/server/securityHeaders.ts`, `src/server/serverMode.ts`):**
   - `isDevSimulationEnabled()` requires explicit `NODE_ENV` `'development'`/`'test'` AND `ALLOW_DEV_SIMULATION === 'true'`.

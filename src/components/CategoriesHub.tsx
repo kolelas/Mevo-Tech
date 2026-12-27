@@ -57,7 +57,7 @@ export const CategoriesHub: React.FC<CategoriesHubProps> = ({
             Explore Hardware Categories
           </h1>
           <p className="mt-3 text-sm text-neutral-600 leading-relaxed">
-            Browse our specialized engineering categories. Every item in our catalogue is held in physical stock at our Sandton warehouse depot, backed by verified local warranties, and ready for immediate nationwide courier dispatch.
+            Browse our 12 hardware departments. Exact specifications, stock availability, warranty coverage, and delivery estimates vary by product and supplier—check each product listing for current details.
           </p>
         </div>
 
@@ -90,7 +90,7 @@ export const CategoriesHub: React.FC<CategoriesHubProps> = ({
 
                   <div className="absolute bottom-3 left-3 right-3 text-white">
                     <p className="text-[11px] font-semibold text-orange-400 uppercase tracking-wider">
-                      Sandton Stock
+                      {categoryProducts.length > 0 ? 'Active Department' : 'Catalog Ready'}
                     </p>
                     <h3 className="text-base sm:text-lg font-bold leading-tight">
                       {cat.name}
@@ -150,7 +150,7 @@ export const CategoriesHub: React.FC<CategoriesHubProps> = ({
               Need custom enterprise specifications or bulk procurement?
             </h4>
             <p className="text-xs text-neutral-500">
-              Direct B2B invoicing with 15% VAT split, dedicated account manager, and on-site Sandton collection.
+              Direct B2B invoicing with 15% VAT breakdown where applicable and dedicated procurement quotes on request.
             </p>
           </div>
           <button

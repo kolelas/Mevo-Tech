@@ -179,7 +179,10 @@ before(async () => {
   );
 
   const pool = getPgPool();
-  initialPublicBaseline = await readPublicBaseline();
+  const publicSchemaState = await verifyRequiredSchema({ schemaName: 'public', pool });
+  if (publicSchemaState.ready) {
+    initialPublicBaseline = await readPublicBaseline();
+  }
 
   const privRes = await pool.query<{ can_create: boolean }>(
     `SELECT has_database_privilege(current_user, current_database(), 'CREATE') AS can_create`
@@ -233,9 +236,19 @@ test('Batch 2 Schema & Migrations: verifies all 23 durable tables, unique constr
   assert.equal(REQUIRED_BATCH2_TABLES.length, 23);
 
   if (canCreateSchema) {
-    // Superuser environment (e.g. CI postgres:16): also prove DDL migration script is idempotent on re-run
+    // Superuser environment (e.g. CI postgres:16): prove DDL + taxonomy migrations are idempotent on re-run without altering catalog/order data
+    const beforeProd = await queryPg<{ sku: string; price_cents: number; on_hand_quantity: number }>(
+      `SELECT sku, price_cents, on_hand_quantity FROM products ORDER BY id`
+    );
+    const beforeOrders = await queryPg<{ cnt: string }>(`SELECT COUNT(*)::text AS cnt FROM orders`);
     const reRun = await runSqlMigrations({ schemaName: activeSchema });
     assert.ok(Array.isArray(reRun));
+    const afterProd = await queryPg<{ sku: string; price_cents: number; on_hand_quantity: number }>(
+      `SELECT sku, price_cents, on_hand_quantity FROM products ORDER BY id`
+    );
+    const afterOrders = await queryPg<{ cnt: string }>(`SELECT COUNT(*)::text AS cnt FROM orders`);
+    assert.deepEqual(afterProd.rows, beforeProd.rows, 'Re-running migrations must preserve product SKUs, prices, and stock');
+    assert.equal(afterOrders.rows[0]?.cnt, beforeOrders.rows[0]?.cnt, 'Re-running migrations must preserve historical orders');
   }
 
   // Unique constraint enforcement on users.email

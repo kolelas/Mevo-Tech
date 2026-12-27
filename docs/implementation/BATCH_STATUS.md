@@ -1,10 +1,11 @@
 # MEVO TECH — Implementation Batch Status
 
-**Last Updated:** `2026-12-26` (Batch 1 Committed & Verified; Batch 2 Durable Persistence Implemented & Verified Locally)  
+**Last Updated:** `2026-12-27` (Batch 1 CI-Verified; Batch 2 Commit `0e5085ef` CI Run `52094381054` **FAILED**; Follow-Up Fixes Verified Locally Only)  
 **Latest Verified Code Commit SHA (Batch 1 Security Gates):** `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` (`https://github.com/kolelas/Mevo-Tech`, branch `main`) — **Code CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51980686940` (`completed`, `success`)  
 **Earlier Documentation Commit SHA (`main`):** `475254249862dc9831d667a443c61d56e2092b29` — **Earlier CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51981600447` (`completed`, `success`)  
-**Latest Verified Batch 1 Documentation Commit SHA (`main`):** `813438bdfd4ade737676e3a2d41d33359a95ac49` — **Latest Documentation CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51982184618` (`completed`, `success`)  
-**Batch 2 Workspace Synchronization Status:** Implemented & verified locally in `/app/applet` (workspace contains no `.git` directory; GitHub push & Batch 2 CI run are pending commit synchronization).
+**Latest Verified Batch 1 Documentation Commit SHA (`main`):** `813438bdfd4ade737676e3a2d41d33359a95ac49` — **Documentation CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/51982184618` (`completed`, `success`)  
+**Latest Reviewed Batch 2 GitHub Commit (`main`):** `0e5085ef2bf05b42f600210613c897b873f00b9e` — **GitHub Actions CI Run:** `https://github.com/kolelas/Mevo-Tech/actions/runs/52094381054` (**`FAILED`**: dependency install `PASSED`, automated tests `FAILED`, TypeScript check `SKIPPED`, production build `SKIPPED`; earlier lockfile CI run `51987242400` on `63c1a368` is superseded)  
+**Workspace Synchronization Status:** Fixes below are implemented and verified **locally** inside `/app/applet` only. Because `/app/applet` contains **no `.git` directory** and GitHub Actions API access returns `403` unauthenticated (`gh` not installed), raw log `52094381054` could not be downloaded and pushing/re-running CI must be performed externally. **Do NOT mark Batch 2 CI green until the replacement GitHub Actions workflow completes successfully.**
 
 ---
 
@@ -14,56 +15,53 @@
 
 ---
 
-## Batch 1 — Reference Governance, Security Remediation & Payment Integrity (Completed & CI-Verified `2026-12-26`)
+## Batch 1 — Reference Governance, Security Remediation & Payment Integrity (CI-Verified `2026-12-26`)
 - **Verified Commit Progression:** `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` (CI `51980686940`) -> `475254249862dc9831d667a443c61d56e2092b29` (CI `51981600447`) -> `813438bdfd4ade737676e3a2d41d33359a95ac49` (CI `51982184618`).
-- **Scope Completed:** Express raw-body webhook signature verification, timing-safe adapters across 5 SA/Crypto providers, process-local atomic `claim`/`commit`/`release` webhook idempotency, fail-closed simulation/social-login/CSP/server-mode gates, fail-closed admin RBAC & JTI revocation, zero-email-allowlist `firestore.rules`, Zod runtime schemas, CSPRNG OTP lockout, and `npm ci` dependency lockfile stabilization (`99/99` unit tests).
+- **Scope Completed:** Express raw-body webhook signature verification, timing-safe adapters across 5 SA/Crypto providers, process-local atomic `claim`/`commit`/`release` webhook idempotency, fail-closed simulation/social-login/CSP/server-mode gates, fail-closed admin RBAC & JTI revocation, zero-email-allowlist `firestore.rules`, Zod runtime schemas, CSPRNG OTP lockout, and `npm ci` lockfile stabilization (`99/99` unit tests).
 
 ---
 
-## Batch 2 — Final Documentation Alignment + Durable Database & Persistence Implementation (Completed Locally `2026-12-26`)
+## Batch 2 — Durable Database, 12-Category Taxonomy & CI Remediation (Locally Verified; GitHub Actions NOT GREEN)
 
 ### 1. Part A: Batch 1 Documentation Alignment
-- Aligned `docs/implementation/BATCH_STATUS.md`, `docs/operations/PRODUCTION_READINESS.md`, and `docs/architecture/SECURITY_MODEL.md` to match verified Batch 1 code commit `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`, doc progression `475254249862` -> `813438bdfd4ade`, and CI runs `51980686940` / `51981600447` / `51982184618`.
+- Aligned `docs/implementation/BATCH_STATUS.md`, `docs/operations/PRODUCTION_READINESS.md`, and `docs/architecture/SECURITY_MODEL.md` to verified Batch 1 code commit `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0`, doc progression `475254249862` -> `813438bdfd4ade`, and CI runs `51980686940` / `51981600447` / `51982184618`.
 
 ### 2. Part B–G: Durable PostgreSQL Persistence & Concurrency Implementation
 - **Database Schema & Migrations (`src/db/schema.ts`, `src/db/drizzle.config.ts`, `src/db/index.ts`, `src/db/migrate.ts`, `drizzle/0000_batch2_durable_schema.sql`):**
-  - Defined 23 durable PostgreSQL tables using Drizzle ORM and SQL migrations, configured exclusively via structured Cloud SQL Object Method parameters (`SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`; zero `DATABASE_URL`).
-  - Schema pushed cleanly to live Cloud SQL PostgreSQL (`18.7`, `hardy-handbook-tmn89:europe-west2:ai-studio-cab0a735`) while preserving pre-existing rows intact (`products: 6`, `orders: 3`, `coupons: 4`, `promotions: 1`).
-- **Least-Privilege Runtime & Non-Destructive Seeding (`src/server/persistence/runtime.ts`, `src/server/persistence/mappers.ts`, `src/server/persistence/postgresStore.ts`, `src/server/persistence/seed.ts`):**
-  - `initDurablePersistence()` checks `verifyRequiredSchema()` first so least-privilege runtime role (`ai_studio_app_user`) skips DDL when all 23 tables already exist.
-  - Seeds reference tables strictly when `COUNT(*) = 0` and limits demo customer/order fixtures strictly to explicit `development`/`test`.
-  - Enforces fail-closed startup outside explicit `development`/`test` if PostgreSQL is unconfigured, unreachable, or incomplete.
-- **ACID Checkout & Durable Webhook Idempotency (`src/server/payment/idempotency.ts`, `src/server/persistence/postgresStore.ts`, `src/server/api.ts`):**
-  - Implemented `PostgresWebhookIdempotencyLedger` (`isDurable = true`) backed by unique `webhook_idempotency.event_key`, 16-byte `claim_token`, and 60s `lease_expires_at` stale-worker takeover.
-  - Single ACID transactions for order + stock lock (`createOrderWithReservationTx` with deterministic `ORDER BY id FOR UPDATE`) and verified webhook payment + stock deduction (`processWebhookTransitionTx`).
-  - Preserved fail-closed **`503 Service Unavailable`** on `POST /api/payments/initiate` and `POST /api/payments/:provider/webhook` in production/staging unless `isLedgerDurable && isLivePaymentGatewayVerified()` (`PAYMENTS_LIVE_VERIFIED === 'true'`).
-- **Durable Admin Sessions & Shared Rate Limiting (`src/server/security.ts`, `src/server/api.ts`, `server.ts`):**
-  - Persisted admin JWT session records (`jti`, `staff_id`, `role`, `expires_at`, `revoked_at`) in PostgreSQL `admin_sessions`, atomic one-time `claimAdminBootstrap`, and cross-instance `PostgresRateLimitStore` (`rate_limit_entries`).
-- **Durable Customer Lifecycle & POPIA Compliance (`src/server/persistence/postgresStore.ts`, `src/server/api.ts`):**
-  - Customer accounts, `$2a$`/`$2b$` bcrypt hashes, CSPRNG OTP verification & 5-attempt lockouts, profile updates, favourites, POPIA export (`GET /api/customer/export-data`), and transactional erasure (`POST /api/customer/delete-account` scrubbing PII while setting `orders.user_id = NULL`) persisted in PostgreSQL.
-- **CI, Env & Health (`server.ts`, `.env.example`, `.github/workflows/ci.yml`, `package.json`, `package-lock.json`):**
-  - Added `/health` DB/persistence indicator, updated `.env.example` with Object Method `SQL_*` vars and `PAYMENTS_LIVE_VERIFIED="false"`, added `postgres:16` service container to `.github/workflows/ci.yml`, and registered `src/server/batch2Persistence.test.ts`.
+  - 23 durable PostgreSQL tables using Drizzle ORM and SQL migrations, configured exclusively via structured Cloud SQL Object Method parameters (`SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`; zero `DATABASE_URL`).
+  - Live Cloud SQL `public` baseline intact (`products: 6`, `orders: 3`, `coupons: 4`, `promotions: 1`, `store_settings: 1`, `shipping_methods: 2`).
+- **Least-Privilege Runtime & Non-Destructive Seeding (`src/server/persistence/runtime.ts`, `mappers.ts`, `postgresStore.ts`, `seed.ts`):**
+  - `initDurablePersistence()` checks `verifyRequiredSchema()` first so least-privilege `ai_studio_app_user` skips DDL when all 23 tables exist.
+  - Seeds reference tables strictly when `COUNT(*) = 0`; limits demo customer/order fixtures strictly to explicit `development`/`test`.
+  - Fail-closed startup outside explicit `development`/`test` if PostgreSQL is unconfigured, unreachable, or incomplete.
+- **ACID Checkout & Durable Webhook Idempotency (`src/server/payment/idempotency.ts`, `postgresStore.ts`, `api.ts`):**
+  - `PostgresWebhookIdempotencyLedger` (`isDurable = true`) backed by unique `webhook_idempotency.event_key` + `idx_webhook_idempotency_provider_event`, 16-byte `claim_token`, and 60s `lease_expires_at` stale-worker takeover.
+  - Single ACID transactions for order + stock lock (`createOrderWithReservationTx`, `ORDER BY id FOR UPDATE`) and verified webhook payment + stock deduction (`processWebhookTransitionTx`).
+  - Live payments remain fail-closed **`503 Service Unavailable`** outside dev/test unless real merchant credentials are configured AND `PAYMENTS_LIVE_VERIFIED === 'true'`.
+- **Durable Admin Sessions, Shared Rate Limiting & Customer Foundations:**
+  - `admin_sessions`, atomic one-time `claimAdminBootstrap`, and `PostgresRateLimitStore` (`rate_limit_entries`).
+  - Customer-account **foundations** persisted in PostgreSQL (`users`, bcrypt hashes, CSPRNG OTP + 5-attempt lockout, favourites, POPIA export/erasure). *Not yet a complete production customer-account system (no live SMTP email delivery, `/api/customer/social-login` returns `403`, browser tokens stored in `localStorage`).*
 
-### 3. 12-Category Taxonomy Expansion, CI Lockfile Repair & Concurrency Hardening (`2026-12-27`)
-- **12-Category Taxonomy (`src/data/categories.ts`, `drizzle/0001_category_expansion.sql`):**
-  - Implemented all 12 approved top-level categories with deterministic scoped subcategory IDs (`${categoryId}:${slug}`), comprehensive Studio Audio and Car Audio subcategories, and backward-compatible legacy alias/slug resolution (`resolveCategorySlug`, `canonicalizeCategory`).
-  - Migrated live Cloud SQL `public` rows (`products`, `promotions`, `third_party_ads`) via idempotent `0001_category_expansion.sql` without fabricating products or supplier stock for empty departments.
-  - Replaced free-text category/subcategory inputs and hardcoded 5-option dropdowns with taxonomy-backed `<select>` controls and Zod validation (`adminProductCreateSchema` / `adminProductUpdateSchema`, preserving `specifications` and `variants`).
-  - Updated storefront navigation (`Header` 2-column dropdown, `CategoriesHub`, `CategoryPage` honest empty states, `Footer`, `App`), `personalization.ts`, and `adminMetrics.ts`.
-- **Webhook Idempotency Race Fix (`src/server/payment/idempotency.ts`):**
-  - Changed `INSERT ... ON CONFLICT (event_key) DO NOTHING` to `ON CONFLICT DO NOTHING` so concurrent duplicate webhook inserts safely absorb conflicts across both `event_key` and `idx_webhook_idempotency_provider_event` unique constraints without returning `500`.
-- **CI Lockfile Repair (`package-lock.json`):**
-  - Diagnosed failed workflow `51987242400` (`63c1a36883423325b252afcd51d6b76be88fe1ae`) caused by missing `@esbuild/*@0.25.12` and Drizzle/`pg` entries in `package-lock.json`.
-  - Regenerated lockfile with `npm install --package-lock-only --no-audit --no-fund` and verified clean `npm ci --no-audit --no-fund` (`449` packages, exit `0`). Note: `/app/applet` contains no `.git` directory, so updated `package-lock.json` and Batch 2 changes must be committed/pushed externally to replace CI run `51987242400`.
+### 3. CI Failure Investigation, 12-Category Taxonomy Audit & Unsupported-Claim Cleanup (`2026-12-27`)
+- **CI Run `52094381054` Root-Cause Fix (`src/server/batch2Persistence.test.ts`, `src/server/payment/idempotency.ts`):**
+  - Static audit of the clean-DB `postgres:16` CI path identified `src/server/batch2Persistence.test.ts:182` calling `readPublicBaseline()` (`SELECT ... FROM public.products`) **before** `initDurablePersistence()` created tables on a fresh empty database (`relation "public.products" does not exist`). Guarded `readPublicBaseline()` behind `verifyRequiredSchema({ schemaName: 'public', pool }).ready`, and added explicit before/after SKU/price/stock/order assertions around re-running `runSqlMigrations({ schemaName: activeSchema })` when `canCreateSchema` is true.
+  - Hardened the secondary retry branch in `PostgresWebhookIdempotencyLedger.claimAsync()` (`src/server/payment/idempotency.ts`) to lock by `event_key` **or** `(provider, provider_transaction_id)` and use `ON CONFLICT DO NOTHING` on the retry `INSERT`, eliminating potential concurrent `23505` races on `idx_webhook_idempotency_provider_event`.
+  - Note: Raw GitHub Actions log `52094381054` could **not** be retrieved from inside `/app/applet` (`403` unauthenticated; no `gh` CLI). These fixes must be pushed and re-run on GitHub Actions to confirm no separate CI-only error remains.
+- **12-Category Taxonomy & Idempotent Migration (`src/data/categories.ts`, `drizzle/0001_category_expansion.sql`, `src/server/categoryTaxonomy.test.ts`):**
+  - Verified all 12 approved categories with unique stable IDs/slugs and scoped subcategory IDs (`${categoryId}:${slug}`), complete Studio Audio and Car Audio subcategories, taxonomy-backed admin create/edit dropdowns (resetting incompatible subcategories on parent change), API/Zod rejection (`400`) on invalid categories or mismatched `(category, subCategory)` pairs on both `POST` and `PATCH`, and honest empty states for unpopulated departments.
+  - Expanded `drizzle/0001_category_expansion.sql` to cover all legacy aliases from `src/data/categories.ts` using `#>> '{}'` JSONB text extraction. Executed `drizzle/0001_category_expansion.sql` **twice consecutively** against live Cloud SQL `public`: Run 1 normalized `3` stale `customer_behavior_events` rows (`Laptops & Notebooks` -> `Computers & Laptops`); Run 2 updated **`0` rows across all 21 statements**. Verified `products` (`sku`, `price_cents`, `on_hand_quantity`), `orders` (`3`), `coupons` (`4`), and `promotions` (`1`) remained identical.
+- **Unsupported Claims Removed (`src/data/categories.ts`, `src/components/CategoriesHub.tsx`, `src/components/CategoryPage.tsx`):**
+  - Removed blanket/unverified claims (specific 2-year/3-year warranty durations, stuck-pixel guarantees, carrier band compatibility guarantees, battery-life hour/day guarantees, throughput/speed/cycle ceilings, DAW/vehicle universal compatibility claims, and blanket Sandton warehouse stock badges). Copy is now product-data-dependent and supplier-dependent.
 
-### 4. Batch 2 Local Verification Results (`2026-12-27`)
-- `npm ci --no-audit --no-fund`: **Passed cleanly** with regenerated `package-lock.json` (zero `--force`/`--legacy-peer-deps`).
-- `npm test` (`NODE_ENV=test`): **`113/113` subtests passed (`0` failures, `0` skipped)** across 16 suites (including `batch2Persistence.test.ts` and new `categoryTaxonomy.test.ts`).
-- `npm run lint` (`tsc --noEmit`): **Passed (`0` errors)**.
-- `npm run build` (`vite build`): **Succeeded cleanly**.
-- Cloud SQL `public` Baseline Integrity Check: Confirmed `products: 6`, `orders: 3`, `coupons: 4`, `promotions: 1`, `store_settings: 1`, `shipping_methods: 2` preserved unmodified.
+### 4. Verification Status Split (`2026-12-27`)
+| Verification Scope | Status | Details |
+|---|---|---|
+| **Batch 1 Security Gates (GitHub Actions)** | **CI-Verified (`51980686940`)** | Commit `0d30033f3232e9b690b79dcf7d3bab6b3f56c0c0` passed GitHub Actions. |
+| **Batch 1 Docs (GitHub Actions)** | **CI-Verified (`51982184618`)** | Commit `813438bdfd4ade737676e3a2d41d33359a95ac49` passed GitHub Actions. |
+| **Batch 2 Commit `0e5085ef` (GitHub Actions)** | **FAILED (`52094381054`)** | Install passed; tests failed; lint & build skipped. Raw log inaccessible (`403`). |
+| **Batch 2 Fixes in `/app/applet` (Local)** | **Locally Verified Only** | `npm ci --no-audit --no-fund`: **passed** (`449` pkgs); `npm test`: **`113/113` passed (`0` fail, `0` skipped)**; `npm run lint` (`tsc --noEmit`): **0 errors**; `npm run build` (`vite build`): **passed (`1.00s`)**. Not yet pushed/verified on `postgres:16` CI. |
+| **Live Payment Gateways / Suppliers / SMTP** | **Production Blockers** | Payments fail closed `503` (`PAYMENTS_LIVE_VERIFIED=false`); Batch 3 suppliers not started; no live SMTP or OAuth social login verification. |
 
 ### 5. Stop Gate & Preserved Scope
-- **STOPPED after Batch 2.** No Batch 3 supplier integrations (CJdropshipping/BigBuy), pricing engine, international shipping calculation, or UI redesigns were started.
-- **Next Batch Recommendation:** Commit/push Batch 2 (including regenerated `package-lock.json`) to `https://github.com/kolelas/Mevo-Tech` and confirm GitHub Actions CI passes before authorizing **Batch 3**.
-
+- **STOPPED after Batch 2.** No Batch 3 supplier adapters (CJdropshipping/BigBuy), pricing engine, international shipping calculation, or UI redesigns were started.
+- **Required Next Step:** Push these `/app/applet` Batch 2 fixes to `https://github.com/kolelas/Mevo-Tech` branch `main`, confirm GitHub Actions `.github/workflows/ci.yml` passes cleanly on fresh `postgres:16`, and review any CI log output if another failure surfaces before authorizing **Batch 3**.

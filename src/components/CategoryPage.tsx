@@ -190,9 +190,9 @@ export const CategoryPage: React.FC<CategoryPageProps> = ({
                   <span>Mevo Official Category</span>
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>Sandton Hub Inventory</span>
+                <span>12-Department Catalog</span>
                 <span aria-hidden="true">·</span>
-                <span>15% VAT Included</span>
+                <span>Prices Listed in ZAR</span>
               </div>
 
               <h1 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-white leading-tight">
@@ -215,11 +215,11 @@ export const CategoryPage: React.FC<CategoryPageProps> = ({
                 </div>
                 <div className="flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                  <span>Verified South African Warranty</span>
+                  <span>Warranty varies by product & supplier</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4 text-neutral-400" />
-                  <span>Payflex 4x Interest-Free Available</span>
+                  <span>Specs & stock listed per product</span>
                 </div>
               </div>
             </div>
@@ -228,10 +228,10 @@ export const CategoryPage: React.FC<CategoryPageProps> = ({
             <div className="lg:col-span-4 bg-neutral-900/80 backdrop-blur-md rounded-2xl p-5 border border-neutral-800 shadow-xl space-y-3.5">
               <div className="flex items-center justify-between border-b border-neutral-800 pb-2.5">
                 <span className="text-xs font-bold text-white uppercase tracking-wider">
-                  Hardware Specifications
+                  Category Overview
                 </span>
                 <span className="text-[11px] text-orange-400 font-mono font-semibold">
-                  Sandton Verified
+                  Model-Dependent
                 </span>
               </div>
 
@@ -385,7 +385,7 @@ export const CategoryPage: React.FC<CategoryPageProps> = ({
                   onChange={(e) => setInStockOnly(e.target.checked)}
                   className="rounded border-neutral-300 text-orange-600 focus:ring-orange-500"
                 />
-                <span>In Stock at Sandton Only</span>
+                <span>In Stock Only</span>
               </label>
 
               {hasActiveFilters && (
@@ -451,7 +451,7 @@ export const CategoryPage: React.FC<CategoryPageProps> = ({
               No products are currently listed in {category.shortName}
             </p>
             <p className="text-xs text-neutral-500 mb-4 leading-relaxed">
-              This department is active in our catalogue taxonomy and ready for verified inventory. Browse our other departments while new Sandton-stocked hardware is onboarded.
+              This department is active in our catalogue taxonomy and ready for verified inventory. Browse our other departments while products are onboarded.
             </p>
             <button
               onClick={onBackToHome}
@@ -499,7 +499,7 @@ export const CategoryPage: React.FC<CategoryPageProps> = ({
               {category.name} Buyer's Guide & Technical FAQs
             </h2>
             <p className="text-xs sm:text-sm text-neutral-500 mb-6">
-              Essential technical considerations, power management advice, and local warranty coverage for Johannesburg, Cape Town, and Durban buyers.
+              General technical considerations before choosing a product. Always verify exact specifications, compatibility, warranty coverage, and delivery windows on the individual product listing.
             </p>
 
             <div className="space-y-3">
@@ -569,7 +569,7 @@ export const CategoryPage: React.FC<CategoryPageProps> = ({
                       {other.name}
                     </h4>
                     <p className="text-[11px] text-neutral-500 mt-0.5 line-clamp-1">
-                      {other.highlights[0]?.value || 'Sandton Stock'}
+                      {other.highlights[0]?.value || 'Browse Department'}
                     </p>
                   </div>
                 </button>

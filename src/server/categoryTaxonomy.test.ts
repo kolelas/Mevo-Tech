@@ -220,6 +220,20 @@ test('API product queries and admin product creation enforce 12-category taxonom
     const filterBody = (await filterRes.json()) as { products: Array<{ id: string }> };
     assert.ok(filterBody.products.some((p) => p.id === createBody.product.id));
 
+    // Mismatched category/subcategory pair on PATCH must be rejected with 400
+    const badPatchRes = await fetch(`${baseUrl}/api/admin/products/${createBody.product.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        category: 'Car Audio & Automotive Electronics',
+        subCategory: 'Microphones & Broadcast Mics',
+      }),
+    });
+    assert.equal(badPatchRes.status, 400);
+
     // Clean up test SKU by deactivating it so subsequent tests don't see it as active catalog stock
     await fetch(`${baseUrl}/api/admin/products/${createBody.product.id}`, {
       method: 'PATCH',

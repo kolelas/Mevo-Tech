@@ -60,9 +60,9 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     dbCategory: 'Computers & Laptops',
     name: 'Computers & Mobile Workstations',
     shortName: 'Computers & Laptops',
-    tagline: 'High-Throughput Mobile & Desktop Computing for Creators, Engineers & Professionals',
+    tagline: 'Laptops, Ultrabooks, Desktop PCs & Workstations for Work and Study',
     description:
-      'From carbon-magnesium executive ultrabooks to liquid-cooled multi-core precision workstations. Engineered with high-efficiency architectures, factory-calibrated displays, all-day battery resilience, and comprehensive hardware warranties.',
+      'Browse laptops, portable ultrabooks, desktop PCs, mini PCs, and workstation systems. Refer to each product listing for exact processor, graphics, memory, display, battery, and warranty details, which vary by model and supplier.',
     heroImage: '/src/assets/images/product_laptop_pro_1793053698062.jpg',
     iconName: 'Laptop',
     subCategories: [
@@ -81,21 +81,21 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
       'Custom Precision Workstations',
     ],
     highlights: [
-      { label: 'Architecture', value: 'Intel Core Ultra & AMD Ryzen AI' },
-      { label: 'Graphics Options', value: 'NVIDIA RTX 40-Series & Pro GPUs' },
-      { label: 'Display Panel', value: 'Factory Calibrated 3.2K / 2.8K OLED' },
-      { label: 'Warranty', value: '2-Year Direct Hardware Warranty' },
+      { label: 'Form Factors', value: 'Laptops, Desktops & Mini PCs' },
+      { label: 'Specifications', value: 'Listed per individual model' },
+      { label: 'Upgradeability', value: 'Varies by chassis & design' },
+      { label: 'Warranty', value: 'Varies by product & supplier' },
     ],
     buyingAdvice: [
       {
-        question: 'How do Mevo laptops and mobile workstations handle heavy compute workloads?',
+        question: 'What should I check before choosing a laptop or workstation?',
         answer:
-          'Our StudioBook and AeroBook systems feature high-density battery banks paired with hybrid performance cores and dedicated vapour-chamber thermal loops. They maintain sustained turbo clocks during video rendering, 3D modeling, and local AI tasks without thermal throttling.',
+          'Compare processor class, memory capacity, storage type, cooling design, and display specs listed on the individual product page against the software you run. Sustained performance and battery life vary by workload and configuration.',
       },
       {
         question: 'Are RAM and internal storage expandable?',
         answer:
-          'While select ultrabooks feature high-bandwidth soldered LPDDR5X memory, custom towers and workstations feature accessible DIMM/SO-DIMM slots and dual M.2 PCIe NVMe expansion bays for seamless post-purchase upgrades.',
+          'Upgradeability depends on the specific model. Many thin-and-light laptops use soldered memory, while select desktop PCs and workstations provide accessible RAM slots and M.2/SATA storage bays. Check each listing before purchasing.',
       },
     ],
   },
@@ -105,9 +105,9 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     dbCategory: 'Personal Electronics & Gadgets',
     name: 'Personal Electronics & Smart Gadgets',
     shortName: 'Gadgets & Mobile',
-    tagline: 'Flagship Mobile Hardware, Wearables & Intelligent Personal Technology',
+    tagline: 'Mobile Devices, Tablets, Wearables & Portable Everyday Electronics',
     description:
-      'Stay connected, productive, and aware with state-of-the-art smartphones, color-accurate e-readers, AMOLED fitness smartwatches, stabilized action cameras, and next-generation smart wearables.',
+      'Explore smartphones, tablets, e-readers, smartwatches, action cameras, handheld devices, and wearables. Exact display specs, network bands, charging standards, ingress ratings, and warranty coverage depend on the individual product and supplier.',
     heroImage: 'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=1200&q=80',
     iconName: 'Smartphone',
     subCategories: [
@@ -121,21 +121,21 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     ],
     legacyAliases: ['Smartphones & Tablets', 'Wearables', 'Smartwatches & Tablets', 'Personal Electronics', 'Gadgets'],
     highlights: [
-      { label: 'Display Tech', value: '120Hz LTPO AMOLED & E-Ink Carta' },
-      { label: 'Connectivity', value: '5G Sub-6, eSIM & Bluetooth 5.4' },
-      { label: 'Ingress Rating', value: 'IP68 Water & Dust Resistance' },
-      { label: 'Fast Charge', value: 'Up to 100W SuperVOOC & Qi2' },
+      { label: 'Device Range', value: 'Phones, Tablets & Wearables' },
+      { label: 'Connectivity', value: 'Check model bands & SIM specs' },
+      { label: 'Durability', value: 'See listing ingress rating' },
+      { label: 'Warranty', value: 'Varies by product & supplier' },
     ],
     buyingAdvice: [
       {
-        question: 'Are smartphones and tablets sold with local carrier compatibility?',
+        question: 'How do I confirm mobile network and carrier compatibility?',
         answer:
-          'Yes. All mobile devices support global 5G/4G LTE bands (B1, B3, B7, B8, B20, B28) compatible with Vodacom, MTN, Telkom, Cell C, Rain, and international GSM roaming networks.',
+          'Supported 4G/5G frequency bands, SIM slot formats, and eSIM availability vary by device model and regional variant. Check the bands listed on the product page against your carrier’s supported frequencies before ordering.',
       },
       {
-        question: 'What battery lifespan can I expect from smartwatches and fitness wearables?',
+        question: 'How much battery life can I expect from smartwatches and wearables?',
         answer:
-          'With energy-efficient dual-chip architectures and optimized AMOLED displays, our curated smartwatches deliver between 48 hours in full continuous GPS mode to 14 days in smart power-saving mode.',
+          'Battery runtime varies significantly by device model, screen type, brightness, GPS usage, and enabled sensors. Refer to the manufacturer specifications provided on each individual product page.',
       },
     ],
   },
@@ -145,9 +145,9 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     dbCategory: 'Home & Office Electronics',
     name: 'Home & Office Electronics',
     shortName: 'Home & Office',
-    tagline: 'Intelligent Automation, Cinematic Media & Modern Workplace Infrastructure',
+    tagline: 'Displays, Projectors, Office Printers & Everyday Smart Electronics',
     description:
-      'Upgrade your living and working environment with 4K laser projectors, high-definition smart TVs, high-yield wireless office document centers, smart perimeter security cameras, and automated environmental monitoring.',
+      'Browse smart TVs, projectors, printers, scanners, smart lighting, security cameras, and office accessories. Features, ecosystem compatibility, backup power options, and warranty terms depend on the selected model and supplier.',
     heroImage: 'https://images.unsplash.com/photo-1593784991095-a205069470b6?w=1200&q=80',
     iconName: 'Tv',
     subCategories: [
@@ -161,16 +161,16 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     ],
     legacyAliases: [],
     highlights: [
-      { label: 'Visual Engine', value: '4K Ultra-Short Throw Laser & Mini-LED' },
-      { label: 'Print Yield', value: 'Precision Ink-Tank with Auto-Duplex' },
-      { label: 'Security', value: 'End-to-End Encrypted RTSP / HomeKit' },
-      { label: 'Automation', value: 'Matter & Thread Protocol Support' },
+      { label: 'Categories', value: 'AV, Printing & Home Devices' },
+      { label: 'Connectivity', value: 'Model-dependent wired/wireless' },
+      { label: 'Ecosystems', value: 'Check listing compatibility' },
+      { label: 'Warranty', value: 'Varies by product & supplier' },
     ],
     buyingAdvice: [
       {
-        question: 'How do smart security cameras perform during power interruptions?',
+        question: 'What should I check for smart security cameras during power outages?',
         answer:
-          'Our smart security solutions support integrated rechargeable backup cells and PoE (Power over Ethernet) connectivity, running seamlessly off a central battery backup or mini-UPS.',
+          'Backup power support varies by model. Some cameras include built-in batteries or support PoE off a connected UPS, while mains-powered models stop recording when power is lost. Confirm power requirements on the product page.',
       },
     ],
   },
@@ -180,9 +180,9 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     dbCategory: 'Computer Components & Upgrades',
     name: 'Computer Components & Performance Upgrades',
     shortName: 'PC Components',
-    tagline: 'Enthusiast Processors, Thermal Systems, Power Delivery & Add-In Cards',
+    tagline: 'Processors, Graphics Cards, Motherboards, Memory, Cooling & Power Supplies',
     description:
-      'Custom build or upgrade your desktop rig. Sourced directly from premier silicon fabs: multi-threaded CPUs, ray-tracing graphics accelerators, PCIe 5.0 motherboards, ultra-low-latency DDR5 memory kits, and 80-Plus Titanium power supplies.',
+      'Find desktop components for custom builds and upgrades, including CPUs, GPUs, motherboards, DDR4/DDR5 RAM, power supplies, cases, and cooling hardware. Verify socket, clearance, power, and warranty details on each product listing.',
     heroImage: 'https://images.unsplash.com/photo-1587202372775-e229f172b9d7?w=1200&q=80',
     iconName: 'Cpu',
     subCategories: [
@@ -197,16 +197,16 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     ],
     legacyAliases: ['Hardware Components'],
     highlights: [
-      { label: 'PCIe Generation', value: 'PCIe 5.0 x16 & M.2 Full Bandwidth' },
-      { label: 'Memory Standard', value: 'DDR5 6000MHz+ AMD EXPO / Intel XMP' },
-      { label: 'Thermal Capacity', value: '360mm AIO & Copper Heatsinks' },
-      { label: 'Power Efficiency', value: '80 PLUS Gold & Platinum ATX 3.1' },
+      { label: 'Core Parts', value: 'CPUs, GPUs, RAM & Boards' },
+      { label: 'Compatibility', value: 'Verify socket, DDR & clearance' },
+      { label: 'Power Specs', value: 'Match GPU/CPU PSU requirements' },
+      { label: 'Warranty', value: 'Varies by product & supplier' },
     ],
     buyingAdvice: [
       {
-        question: 'How do I choose the correct power supply wattage for modern GPUs?',
+        question: 'How do I choose the right power supply wattage for a graphics card?',
         answer:
-          'Modern graphics cards feature transient power spikes. We recommend minimum 850W ATX 3.0 / PCIe 5.0 PSUs with native 12V-2x6 / 12VHPWR connectors for RTX 4070 and above.',
+          'Check the official recommended PSU wattage and connector type published by the graphics card and CPU manufacturers, and leave headroom for peak system load and additional drives or peripherals.',
       },
     ],
   },
@@ -214,11 +214,11 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     id: 'monitors-displays',
     slug: 'monitors-displays',
     dbCategory: 'Monitors & Displays',
-    name: 'Curved OLED & Creator Displays',
+    name: 'Monitors & Displays',
     shortName: 'Monitors & Displays',
-    tagline: 'Quantum Dot OLED & IPS Black Reference Panels with True Color Fidelity',
+    tagline: 'Desktop, Curved, Creator, Gaming & Portable USB-C Displays',
     description:
-      'Experience infinite contrast ratios, razor-sharp 0.03ms pixel response times, and hardware color calibration. Whether editing 4K HDR broadcast footage or running multi-window engineering suites, Lumina displays deliver unmatched visual clarity and single-cable docking.',
+      'Compare monitors for productivity, creative workflows, gaming, and mobile setups. Panel technology, resolution, refresh rate, color coverage, USB-C Power Delivery, and pixel/hardware warranty policies differ by model and supplier.',
     heroImage: '/src/assets/images/product_monitor_ultrawide_1793053698041.jpg',
     iconName: 'Monitor',
     subCategories: [
@@ -232,21 +232,21 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     ],
     legacyAliases: ['Curved OLED & Creator Displays'],
     highlights: [
-      { label: 'Panel Type', value: 'QD-OLED, IPS Black & Fast IPS' },
-      { label: 'Color Gamut', value: '99.3% DCI-P3 · Delta E < 1' },
-      { label: 'Docking Hub', value: '96W USB-C KVM & Dual DisplayPort' },
-      { label: 'Warranty', value: '3-Year Zero Stuck Pixel Guarantee' },
+      { label: 'Panel Options', value: 'OLED, IPS, VA & Portable' },
+      { label: 'Color & Speed', value: 'Specs listed per monitor' },
+      { label: 'Ports & Power', value: 'Verify HDMI/DP/USB-C PD' },
+      { label: 'Warranty', value: 'Varies by product & supplier' },
     ],
     buyingAdvice: [
       {
-        question: 'Why choose QD-OLED over traditional IPS monitors?',
+        question: 'How do OLED and IPS panels compare for mixed work and media?',
         answer:
-          'Quantum Dot OLED panels illuminate each pixel individually, yielding true 0.000 nits blacks and an infinite static contrast ratio. Instantaneous 0.03ms pixel response eliminates ghosting.',
+          'OLED panels typically offer deep contrast and fast pixel response times, while IPS panels are widely used for bright office environments and consistent static text rendering. Compare brightness, coating, and warranty terms on each listing.',
       },
       {
-        question: 'Does the monitor support single-cable charging for Mac and PC?',
+        question: 'Does a USB-C monitor always charge a connected laptop?',
         answer:
-          'Yes. Both our 34" Curved OLED and 27" 4K ColorMaster models feature Thunderbolt / USB-C with up to 96W Power Delivery, transmitting high-resolution video and peripheral data simultaneously.',
+          'Not all USB-C monitor ports supply laptop charging, and supported Power Delivery wattage varies by model. Confirm the exact USB-C PD rating and required video protocol (DisplayPort Alt Mode or Thunderbolt) before buying.',
       },
     ],
   },
@@ -256,9 +256,9 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     dbCategory: 'Audio, Headphones & Peripherals',
     name: 'Audio, Headphones & Computer Peripherals',
     shortName: 'Headphones & Peripherals',
-    tagline: 'Planar-Magnetic ANC Acoustics, Precision Mice & CNC Mechanical Keyboards',
+    tagline: 'Headphones, Earbuds, Mechanical Keyboards, Mice & Desk Peripherals',
     description:
-      'Elevate your daily workstation tactile and acoustic experience. From wireless beryllium-diaphragm ANC headphones offering 45dB noise attenuation to gasket-mounted mechanical keyboards with hot-swappable switches and ergonomic gaming mice.',
+      'Browse wireless and wired headphones, true wireless earbuds, mechanical keyboards, precision mice, and everyday desk peripherals. Audio codecs, noise cancellation ratings, switch types, OS support, and warranties depend on each listed product.',
     heroImage: '/src/assets/images/product_headphones_anc_1793053698607.jpg',
     iconName: 'Headphones',
     subCategories: [
@@ -272,16 +272,16 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     ],
     legacyAliases: ['Audio & Peripherals', 'Audiophile Gear & Peripherals'],
     highlights: [
-      { label: 'Acoustic Driver', value: '40mm Beryllium & Planar Magnetic' },
-      { label: 'Codec Support', value: 'Sony LDAC, aptX Lossless, AAC' },
-      { label: 'Switch Options', value: 'Gateron Hot-Swap Mechanical' },
-      { label: 'Chassis', value: 'CNC Anodized 6061 Aluminum' },
+      { label: 'Audio Range', value: 'Headphones, ANC & Earbuds' },
+      { label: 'Codecs & ANC', value: 'See individual product specs' },
+      { label: 'Input Gear', value: 'Keyboards, Mice & Desk Mats' },
+      { label: 'Warranty', value: 'Varies by product & supplier' },
     ],
     buyingAdvice: [
       {
-        question: 'Is LDAC high-resolution streaming supported on Android and Windows?',
+        question: 'How do I check Bluetooth codec compatibility with my phone or PC?',
         answer:
-          'Yes, Aeon Elite supports 24-bit/96kHz LDAC lossless streaming natively on Android 8.0+ and via compatible transmitters on Windows and macOS.',
+          'High-bitrate Bluetooth codecs (such as LDAC or aptX variants) must be supported by both the headphones and the source device operating system or transmitter. Verify both specifications prior to purchase.',
       },
     ],
   },
@@ -291,9 +291,9 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     dbCategory: 'Audio & Studio Equipment',
     name: 'Audio & Professional Studio Equipment',
     shortName: 'Studio & Pro Audio',
-    tagline: 'Broadcast Microphones, Studio Reference Monitors, Mixers & MIDI Production Interfaces',
+    tagline: 'Microphones, Audio Interfaces, Mixers, Studio Monitors & MIDI Gear',
     description:
-      'Engineered for recording artists, music producers, podcasters, and sound designers. Studio-grade condenser and dynamic microphones, ultra-low-noise preamps, multi-channel USB/Thunderbolt audio interfaces, analog/digital mixing desks, bi-amplified studio monitors, and tactile MIDI control surfaces.',
+      'Dedicated category for recording, podcasting, streaming, and music production equipment, including microphones, interfaces, mixers, studio reference monitors, MIDI controllers, and accessories. Technical specs, driver support, and DAW compatibility vary by model.',
     heroImage: 'https://images.unsplash.com/photo-1598488035139-bdbb2231ce04?w=1200&q=80',
     iconName: 'Mic',
     subCategories: [
@@ -309,26 +309,26 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     ],
     legacyAliases: ['Pro Audio & Studio', 'Studio Equipment'],
     highlights: [
-      { label: 'Microphone Types', value: 'Large-Diaphragm Condenser & Dynamic' },
-      { label: 'Interface Conversion', value: '192kHz / 24-bit High-Resolution' },
-      { label: 'Monitor Amplification', value: 'Class-D Bi-Amplified Active Monitors' },
-      { label: 'Preamps', value: 'Ultra-Low Noise EIN -129dBu Discrete' },
+      { label: 'Microphones', value: 'Dynamic, Condenser & Broadcast' },
+      { label: 'Interfaces', value: 'Check sample rate & I/O specs' },
+      { label: 'Monitoring', value: 'Active & passive options' },
+      { label: 'Warranty', value: 'Varies by product & supplier' },
     ],
     buyingAdvice: [
       {
-        question: 'What is the difference between dynamic and condenser microphones for studio recording?',
+        question: 'What is the difference between dynamic and condenser microphones?',
         answer:
-          'Dynamic microphones are robust, reject off-axis room reflections, and excel at podcasting, broadcast speech, and loud sources. Condenser microphones are highly sensitive, capturing nuanced vocal transients and acoustic instruments, requiring +48V phantom power.',
+          'Dynamic microphones are commonly used for untreated rooms, speech, and loud sources because they tend to be less sensitive to ambient noise. Condenser microphones capture finer detail and generally require +48V phantom power from an interface or mixer.',
       },
       {
-        question: 'Do USB audio interfaces work with all major DAWs on Windows and macOS?',
+        question: 'How do I confirm DAW and operating system compatibility for an audio interface?',
         answer:
-          'Yes. Our audio interfaces include dedicated low-latency ASIO drivers for Windows and are fully CoreAudio class-compliant on macOS, integrating seamlessly with Pro Tools, Ableton Live, Logic Pro, FL Studio, and Cubase.',
+          'Driver requirements (such as ASIO on Windows or class-compliant USB audio on macOS) and supported DAW integrations differ by manufacturer and model. Check the individual product specifications and manufacturer support notes.',
       },
       {
-        question: 'Why are active studio monitors preferred over consumer Hi-Fi speakers?',
+        question: 'How do studio monitors differ from standard consumer speakers?',
         answer:
-          'Consumer speakers artificially boost bass and treble. Studio reference monitors provide a flat, uncolored frequency response so your mix translates accurately across headphones, car audio systems, and club sound systems.',
+          'Studio reference monitors are designed to prioritize accuracy and neutral playback for mixing and editing rather than emphasized bass or treble. Room acoustics and placement still play a major role in real-world sound.',
       },
     ],
   },
@@ -338,9 +338,9 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     dbCategory: 'Car Audio & Automotive Electronics',
     name: 'Car Audio & Automotive Electronics',
     shortName: 'Car Audio & Auto',
-    tagline: 'Audiophile Car Receivers, High-SPL Subwoofers, Class-D Amplifiers & In-Car Multimedia',
+    tagline: 'Head Units, Speakers, Subwoofers, Amplifiers, DSPs & Dash Cameras',
     description:
-      'Transform your vehicle cockpit into an acoustic concert hall. Touchscreen multimedia head units with wireless Apple CarPlay and Android Auto, multi-channel DSP sound processors, high-SPL subwoofers, component speaker arrays, multi-channel amplifiers, dash cameras, and OEM wiring integration kits.',
+      'Dedicated department for in-car audio and automotive electronics, including head units, speakers, subwoofers, amplifiers, DSP processors, dash cameras, wiring harnesses, and installation accessories. Vehicle fitment and feature compatibility depend on the specific vehicle and product.',
     heroImage: 'https://images.unsplash.com/photo-1551522435-a13afa10f103?w=1200&q=80',
     iconName: 'Car',
     subCategories: [
@@ -356,26 +356,26 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     ],
     legacyAliases: ['Car Audio & Tech', 'Automotive Electronics'],
     highlights: [
-      { label: 'Head Unit Connectivity', value: 'Wireless Apple CarPlay & Android Auto' },
-      { label: 'Amplifier Topology', value: 'High-Efficiency Class-D Multi-Channel' },
-      { label: 'DSP Processing', value: '31-Band Parametric EQ & Time Alignment' },
-      { label: 'Dash Cam Recording', value: '4K Sony STARVIS 2 Night Vision HDR' },
+      { label: 'In-Dash Units', value: 'Check chassis & phone support' },
+      { label: 'Amplification', value: 'Match RMS & impedance ratings' },
+      { label: 'Recording', value: 'Verify dash cam sensor & specs' },
+      { label: 'Warranty', value: 'Varies by product & supplier' },
     ],
     buyingAdvice: [
       {
-        question: 'What is the role of a Digital Sound Processor (DSP) in car audio?',
+        question: 'What does a Digital Sound Processor (DSP) do in a car audio build?',
         answer:
-          'A car interior has irregular reflective surfaces and off-center listening positions. A DSP corrects speaker arrival times with millisecond time alignment, flattens cabin acoustic peaks with parametric EQ, and applies active crossover slopes.',
+          'A DSP lets installers tune speaker arrival timing, equalization, and crossover points to account for cabin reflections and off-center seating positions. Available bands and channels vary by DSP unit.',
       },
       {
-        question: 'Can aftermarket multimedia head units retain factory steering wheel controls?',
+        question: 'Will an aftermarket head unit keep factory steering wheel controls?',
         answer:
-          'Yes. Our head units and integration accessories support CAN-bus steering wheel control interfaces and include harness kits compatible with standard vehicle wiring harnesses.',
+          'Steering wheel control retention depends on the head unit model, vehicle make/model/year, and whether a compatible CAN-bus or wiring adapter is used. Always verify vehicle fitment and required harness accessories before installing.',
       },
       {
-        question: 'Why install a dedicated car amplifier instead of relying on the head unit?',
+        question: 'When should I consider adding a dedicated car amplifier?',
         answer:
-          'Built-in head unit chips typically output 15W to 20W RMS before clipping. Dedicated Class-D amplifiers deliver 75W to 150W+ RMS per channel, delivering dynamic punch, clarity at highway speeds, and lower distortion.',
+          'External amplifiers provide more headroom and configurable crossover filtering than most factory or built-in head unit outputs. Match amplifier RMS ratings, speaker impedance, and wiring gauge carefully.',
       },
     ],
   },
@@ -383,11 +383,11 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     id: 'networking-smart-home',
     slug: 'networking-smart-home',
     dbCategory: 'Networking & Smart Home',
-    name: 'WiFi 7 Networking & Smart Home Infrastructure',
+    name: 'Networking & Smart Home Infrastructure',
     shortName: 'Networking & Smart',
-    tagline: 'Multi-Gigabit Tri-Band WiFi 7 Engineered for South African Fiber Connections',
+    tagline: 'Routers, Mesh WiFi Systems, Switches, Access Points & NAS Devices',
     description:
-      'Unlock the full speed of high-bandwidth fiber connections. Featuring 320MHz channel bandwidth, Multi-Link Operation (MLO), dual 10GbE multi-gig ethernet ports, managed PoE switches, and seamless whole-home mesh coverage.',
+      'Shop wireless routers, mesh WiFi kits, managed and unmanaged network switches, access points, NAS devices, and smart home hubs. Real-world throughput, port speeds, and coverage depend on the specific hardware, ISP line, and building layout.',
     heroImage: '/src/assets/images/category_wifi7_router_1793214079340.jpg',
     iconName: 'Wifi',
     subCategories: [
@@ -401,16 +401,16 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     ],
     legacyAliases: ['WiFi 7 Networking & Smart Infrastructure'],
     highlights: [
-      { label: 'Wireless Standard', value: 'Tri-Band WiFi 7 (802.11be)' },
-      { label: 'Wired Ports', value: 'Dual 10GbE WAN/LAN Ports' },
-      { label: 'Max Throughput', value: '19 Gbps Aggregate Wireless' },
-      { label: 'Coverage Area', value: 'Up to 350m² per unit' },
+      { label: 'WiFi Standards', value: 'WiFi 6, 6E & 7 options' },
+      { label: 'Wired Ports', value: 'Check WAN/LAN speeds per model' },
+      { label: 'Coverage', value: 'Depends on layout & obstacles' },
+      { label: 'Warranty', value: 'Varies by product & supplier' },
     ],
     buyingAdvice: [
       {
-        question: 'Will WiFi 7 work with my existing phones and laptops?',
+        question: 'Will a newer WiFi router work with older phones and laptops?',
         answer:
-          'Yes, WiFi 7 is fully backwards-compatible with WiFi 6, 6E, 5 (AC), and 2.4GHz smart devices. Existing devices benefit from improved stability and lower network latency.',
+          'Modern WiFi standards are generally backwards-compatible with earlier WiFi client generations, though older devices will only connect at the maximum standard and speeds their own radios support.',
       },
     ],
   },
@@ -418,11 +418,11 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     id: 'gaming-virtual-reality',
     slug: 'gaming-virtual-reality',
     dbCategory: 'Gaming & Virtual Reality',
-    name: 'Gaming Rigs, VR & Simulation Hardware',
+    name: 'Gaming, VR & Simulation Hardware',
     shortName: 'Gaming & VR',
-    tagline: 'Ultra-Low Latency Esports Peripherals, Sim Racing Cockpits & Immersive VR Systems',
+    tagline: 'PC Gaming Peripherals, VR Headsets, Controllers & Simulation Gear',
     description:
-      'Achieve peak competitive performance. 8,000Hz polling rate optical switches, standalone 4K VR headsets with pancake optics, direct-drive racing wheel bases, precision flight controls, and ergonomic battle station cockpits.',
+      'Explore PC gaming peripherals, VR headsets and accessories, controllers, racing/flight simulation hardware, and gaming seating. Polling rates, lens optics, force-feedback specs, and platform compatibility differ by product.',
     heroImage: 'https://images.unsplash.com/photo-1538481199705-c710c4e965fc?w=1200&q=80',
     iconName: 'Gamepad2',
     subCategories: [
@@ -436,16 +436,16 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     ],
     legacyAliases: ['Gaming & Monitors', 'Gaming Gear'],
     highlights: [
-      { label: 'Polling Rate', value: 'Up to 8,000Hz Ultra-Polling' },
-      { label: 'VR Optics', value: 'Pancake Lenses & Dual 4K Micro-OLED' },
-      { label: 'Force Feedback', value: 'Direct Drive 12Nm+ Torque' },
-      { label: 'Console Link', value: 'PlayStation 5, Xbox Series X & PC' },
+      { label: 'Peripherals', value: 'Mice, Keyboards & Gamepads' },
+      { label: 'VR & Sim', value: 'Specs listed per individual kit' },
+      { label: 'Compatibility', value: 'Verify PC or console support' },
+      { label: 'Warranty', value: 'Varies by product & supplier' },
     ],
     buyingAdvice: [
       {
-        question: 'What is the advantage of direct-drive sim racing steering wheels?',
+        question: 'What is the difference between direct-drive and belt/gear-driven sim wheels?',
         answer:
-          'Direct-drive wheels connect the steering rim directly to an industrial servo motor without belts or gears, transmitting immediate tire scrub, kerb impacts, and force-feedback cues without mechanical play.',
+          'Direct-drive wheel bases couple the steering rim directly to the motor shaft without intermediate belts or gears. Actual torque, mounting requirements, and console compatibility vary by model and ecosystem.',
       },
     ],
   },
@@ -453,11 +453,11 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     id: 'storage-cables-accessories',
     slug: 'storage-cables-accessories',
     dbCategory: 'Storage, Cables & Accessories',
-    name: 'High-Speed Storage, Interconnects & Accessories',
+    name: 'Storage, Interconnects & Accessories',
     shortName: 'Storage & Cables',
-    tagline: '14,000 MB/s Gen5 NVMe Drives, Thunderbolt 4 Docks & Certified Interconnects',
+    tagline: 'Internal NVMe SSDs, Portable Drives, Docks, Memory Cards & Cables',
     description:
-      'Maximize data transfer rates for 8K video timelines, database queries, and AI model weights. PCIe 5.0 M.2 internal drives, IP67 rugged portable storage, 40Gbps Thunderbolt docking hubs, optical DisplayPort 2.1 cables, and high-endurance memory cards.',
+      'Browse internal PCIe SSDs, portable drives, Thunderbolt and USB4 docks, display/data cables, enclosures, and memory cards. Transfer speeds, durability ratings, and bandwidth limits depend on both the accessory and the connected host port.',
     heroImage: '/src/assets/images/category_storage_ssd_1793214066602.jpg',
     iconName: 'HardDrive',
     subCategories: [
@@ -471,16 +471,16 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     ],
     legacyAliases: ['Storage Devices', 'Gen5 NVMe & Extreme Portable SSDs'],
     highlights: [
-      { label: 'Internal Speeds', value: 'Up to 14,000 MB/s Read' },
-      { label: 'Portable Armor', value: 'IP67 Dust & 3m Drop-Proof' },
-      { label: 'Docking Bandwidth', value: '40 Gbps Thunderbolt 4 / USB4' },
-      { label: 'Cable Standards', value: 'HDMI 2.1b 48Gbps & DP 2.1 UHBR20' },
+      { label: 'Drive Types', value: 'Internal NVMe & Portable Drives' },
+      { label: 'Transfer Rates', value: 'Model & host-port dependent' },
+      { label: 'Cables & Docks', value: 'Verify HDMI/DP/USB standards' },
+      { label: 'Warranty', value: 'Varies by product & supplier' },
     ],
     buyingAdvice: [
       {
-        question: 'Do I need a PCIe 5.0 motherboard for TeraSync Gen5 SSDs?',
+        question: 'Do I need a matching PCIe generation motherboard for an NVMe SSD?',
         answer:
-          'TeraSync Gen5 drives are backwards-compatible with PCIe 4.0 slots (operating at Gen4 ceiling of ~7,400 MB/s). Full 14,000 MB/s read speeds require an AMD AM5 or Intel 13th/14th Gen PCIe 5.0 M.2 slot.',
+          'PCIe NVMe drives are typically backwards-compatible with lower PCIe generation M.2 slots, but maximum sequential throughput is capped by the slower of the drive and the motherboard slot. Check cooling/heatsink clearance as well.',
       },
     ],
   },
@@ -488,11 +488,11 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     id: 'power-charging',
     slug: 'power-charging',
     dbCategory: 'Power & Charging',
-    name: 'Power Delivery, Fast Charging & Battery Infrastructure',
+    name: 'Power Delivery, Charging & Battery Systems',
     shortName: 'Power & Charging',
-    tagline: 'GaN Fast Chargers, High-Capacity Power Stations & Clean Inverter UPS Systems',
+    tagline: 'USB-C Chargers, Power Banks, UPS Units, Surge Protection & Power Stations',
     description:
-      'Keep your high-draw workstations, mobile devices, and network infrastructure powered through any electrical grid event. Pure sine wave UPS systems, multi-port GaN desktop charging hubs, laptop power banks, and surge suppression units.',
+      'Compare fast chargers, power banks, uninterruptible power supplies (UPS), surge protectors, wireless chargers, and portable power stations. Wattage, waveform, battery chemistry, runtime, and safety certifications vary by model and supplier.',
     heroImage: 'https://images.unsplash.com/photo-1583863788434-e58a36330cf0?w=1200&q=80',
     iconName: 'Zap',
     subCategories: [
@@ -506,21 +506,21 @@ export const CATEGORIES_DATA: CategoryConfig[] = [
     ],
     legacyAliases: ['Accessories & Power', 'Power Solutions'],
     highlights: [
-      { label: 'Semiconductor', value: 'Gallium Nitride (GaN III) ICs' },
-      { label: 'Max Output', value: '240W USB-C PD 3.1 Fast Charge' },
-      { label: 'Inverter Waveform', value: 'Pure Sine Wave 0ms Transfer' },
-      { label: 'Cell Chemistry', value: 'LiFePO4 3,000+ Life Cycles' },
+      { label: 'Charging', value: 'USB-C PD & Wireless Adapters' },
+      { label: 'Backup Power', value: 'Check Wh/VA & waveform specs' },
+      { label: 'Runtime', value: 'Depends on connected load' },
+      { label: 'Warranty', value: 'Varies by product & supplier' },
     ],
     buyingAdvice: [
       {
-        question: 'What size UPS is recommended to power a WiFi 7 router and fiber ONT?',
+        question: 'How should I size a mini-UPS for a router and fiber ONT?',
         answer:
-          'A compact 30W to 65W DC mini-UPS with dedicated 12V and 9V barrel outputs will typically keep a fiber ONT and WiFi router online for 4 to 8 hours during power disruptions without noisy inverters.',
+          'Match the required DC output voltages and total wattage draw printed on your router and ONT power adapters. Actual runtime depends on the UPS battery capacity (Wh) and real-world power draw.',
       },
       {
-        question: 'Can GaN chargers safely charge both laptops and phones?',
+        question: 'Can a high-wattage USB-C PD charger be used with phones and smaller devices?',
         answer:
-          'Yes. Advanced GaN III power controllers negotiate USB-PD protocols dynamically, safely providing 140W to high-draw laptops and ramping down to 20W/15W for phones and earbuds.',
+          'Certified USB Power Delivery chargers negotiate voltage and current with the connected device, though actual charging speed depends on both the charger’s per-port rating and the device/cable limits.',
       },
     ],
   },

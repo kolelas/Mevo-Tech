@@ -29,10 +29,12 @@ MEVO TECH connects strictly via structured PostgreSQL environment parameters (ne
 
 - **Authoritative Schema Definition:** `src/db/schema.ts` (23 PostgreSQL tables covering catalog, orders, stock reservations, webhook idempotency, payment attempts, admin staff/bootstrap/sessions, customers, OTP verification, rate limiting, support tickets, promotions, ads, behavior telemetry, price alerts, abandoned carts, reviews, coupons, audit logs, and store settings).
 - **Initial Migration SQL:** `drizzle/0000_batch2_durable_schema.sql` (23 tables + unique constraints + hot-path indexes).
-- **Category Taxonomy Expansion SQL:** `drizzle/0001_category_expansion.sql` (idempotent backfill normalizing legacy `products.category`, `products.sub_category`, `promotions.target_category`, `third_party_ads.target_categories`, and `customer_behavior_events.category` into the 12 approved categories without fabricating rows).
+- **Category Taxonomy Expansion SQL:** `drizzle/0001_category_expansion.sql` (idempotent backfill normalizing all legacy aliases across `products.category`, `products.sub_category`, `promotions.target_category`, `third_party_ads.target_categories` via `#>> '{}'` text extraction, and `customer_behavior_events.category` into the 12 approved categories without touching `sku`, `price_cents`, `on_hand_quantity`, or `orders`, and without fabricating rows). Verified locally across two consecutive Cloud SQL runs (`Run 1`: 3 stale `customer_behavior_events` rows normalized; `Run 2`: `0` rows modified across all 21 statements).
 - **Migration Runner (`src/db/migrate.ts`):**
   - `verifyRequiredSchema()` verifies presence of all 23 tables in `REQUIRED_BATCH2_TABLES`.
-  - `runSqlMigrations()` runs idempotent `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` statements inside an isolated transaction when schema tables are missing.
+  - `runSqlMigrations()` runs idempotent `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, and guarded DML statements inside isolated transactions.
+- **Clean-DB CI Isolation (`src/server/batch2Persistence.test.ts`):**
+  - `before()` checks `verifyRequiredSchema({ schemaName: 'public' })` before reading any `public.*` baseline snapshot so brand-new empty `postgres:16` CI databases do not fail prior to migrations. When `canCreateSchema` is true, tests execute inside `mevo_test_batch2` and re-run `runSqlMigrations()` to prove SKUs, prices, stock, and orders survive repeated migrations.
 - **Least-Privilege Role Safety (`src/server/persistence/seed.ts`):**
   - Runtime application user (`ai_studio_app_user`) does not hold database `CREATE` or `public` schema `CREATE` privileges.
   - `initDurablePersistence()` calls `verifyRequiredSchema()` **first** and skips DDL execution when all 23 tables are already present, preventing `42501 permission denied` failures during normal boot.
